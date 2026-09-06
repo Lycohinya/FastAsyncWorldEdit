@@ -354,25 +354,48 @@ public final class PaperweightPlatformAdapter extends NMSAdapter {
         }
     }
 
+    //FAWE-Folia - temporary: log every branch that silently drops a chunk repaint, so a failing
+    // far-teleport //paste can be diagnosed from the server log. Remove once root-caused.
+    private static final boolean DEBUG_SEND = Boolean.parseBoolean(System.getProperty("fawe.folia.debugSend", "true"));
+
     @SuppressWarnings("deprecation")
     public static void sendChunk(IntPair pair, ServerLevel nmsWorld, int chunkX, int chunkZ) {
         ChunkHolder chunkHolder = getPlayerChunk(nmsWorld, chunkX, chunkZ);
         if (chunkHolder == null) {
+            if (DEBUG_SEND) {
+                LOGGER.warn("[FAWE-Folia] sendChunk {},{} skipped: no ChunkHolder", chunkX, chunkZ);
+            }
             return;
         }
         LevelChunk levelChunk;
         if (PaperSupport.isPaper()) {
             // getChunkAtIfLoadedImmediately is paper only
             levelChunk = nmsWorld.getChunkSource().getChunkAtIfLoadedImmediately(chunkX, chunkZ);
+            //FAWE-Folia start - a chunk still streaming in at a far teleport target is not in the
+            // "loaded immediately" fast path yet even though FAWE holds a ticket on it; take it from
+            // the holder so the repaint is not silently skipped for exactly those chunks
+            if (levelChunk == null) {
+                levelChunk = chunkHolder.getTickingChunkFuture().getNow(ChunkHolder.UNLOADED_LEVEL_CHUNK).orElse(null);
+                if (levelChunk == null) {
+                    levelChunk = nmsWorld.getChunkSource().getChunkAtIfCachedImmediately(chunkX, chunkZ);
+                }
+            }
+            //FAWE-Folia end
         } else {
             levelChunk = chunkHolder.getTickingChunkFuture().getNow(ChunkHolder.UNLOADED_LEVEL_CHUNK).orElse(null);
         }
         if (levelChunk == null) {
+            if (DEBUG_SEND) {
+                LOGGER.warn("[FAWE-Folia] sendChunk {},{} skipped: holder present but chunk not resident", chunkX, chunkZ);
+            }
             return;
         }
         StampLockHolder lockHolder = new StampLockHolder();
         NMSAdapter.beginChunkPacketSend(nmsWorld.getWorld().getName(), pair, lockHolder);
         if (lockHolder.chunkLock == null) {
+            if (DEBUG_SEND) {
+                LOGGER.warn("[FAWE-Folia] sendChunk {},{} skipped: send-lock busy", chunkX, chunkZ);
+            }
             return;
         }
         //FAWE-Folia start - build and send the chunk packet inline on the calling (FAWE queue /
@@ -382,12 +405,13 @@ public final class PaperweightPlatformAdapter extends NMSAdapter {
         // during a large or teleport-distant //paste the task is delayed past FAWE's load ticket:
         // the resend then fires against an unloaded chunk and the client is never repainted (the
         // paste shows only after a relog). Off Folia, keep the upstream hop onto the tick executor.
+        final LevelChunk chunk = levelChunk;
         Runnable send = () -> {
             try {
                 ClientboundLevelChunkWithLightPacket packet;
                 if (PaperSupport.isPaper()) {
                     packet = new ClientboundLevelChunkWithLightPacket(
-                        levelChunk,
+                        chunk,
                         nmsWorld.getLightEngine(),
                         null,
                         null,
@@ -396,13 +420,17 @@ public final class PaperweightPlatformAdapter extends NMSAdapter {
                 } else {
                     // deprecated on paper - deprecation suppressed
                     packet = new ClientboundLevelChunkWithLightPacket(
-                        levelChunk,
+                        chunk,
                         nmsWorld.getLightEngine(),
                         null,
                         null
                     );
                 }
-                nearbyPlayers(nmsWorld, chunkX, chunkZ).forEach(p -> p.connection.send(packet));
+                List<ServerPlayer> recipients = nearbyPlayers(nmsWorld, chunkX, chunkZ);
+                if (DEBUG_SEND) {
+                    LOGGER.warn("[FAWE-Folia] sendChunk {},{}: sending to {} player(s)", chunkX, chunkZ, recipients.size());
+                }
+                recipients.forEach(p -> p.connection.send(packet));
             } finally {
                 NMSAdapter.endChunkPacketSend(nmsWorld.getWorld().getName(), pair, lockHolder);
             }
