@@ -882,13 +882,27 @@ public class NMSRelighter implements Relighter {
         } catch (Throwable t) {
             LOGGER.warn("[FAWE-Folia] relighter sky pass aborted ({}); repaint still sent", t.toString());
         }
+        // On a regionised server the block-light pass below can stall for a long time on a large or
+        // far //paste (neighbour-chunk generation, FAWE self-throttling under heap pressure). The
+        // player must not have to wait for it - and must never be left with ghost blocks if they
+        // relog while it runs, because the disconnect then cancels the queue and poisons the send.
+        // So repaint the client now, off the sky pass alone, while the queue is still healthy. The
+        // block pass still runs afterwards best-effort; block light on the seam otherwise settles on
+        // the next natural relight.
+        if (Fawe.isFoliaServer()) {
+            if (DEBUG_RELIGHT) {
+                LOGGER.warn("[FAWE-Folia] relighter fixLightingSafe(sky={}) - sky pass done, repainting {} chunk(s)"
+                        + " before the block pass", sky, chunksToSend.size());
+            }
+            sendChunks();
+        }
         if (DEBUG_RELIGHT) {
-            LOGGER.warn("[FAWE-Folia] relighter fixLightingSafe(sky={}) - sky pass done, starting block pass", sky);
+            LOGGER.warn("[FAWE-Folia] relighter fixLightingSafe(sky={}) - starting block pass", sky);
         }
         try {
             fixBlockLighting();
         } catch (Throwable t) {
-            LOGGER.warn("[FAWE-Folia] relighter block pass aborted ({}); repaint still sent", t.toString());
+            LOGGER.warn("[FAWE-Folia] relighter block pass aborted ({}); chunks already repainted", t.toString());
         }
         if (DEBUG_RELIGHT) {
             LOGGER.warn("[FAWE-Folia] relighter fixLightingSafe(sky={}) - block pass done, sending {} chunk(s)", sky,
