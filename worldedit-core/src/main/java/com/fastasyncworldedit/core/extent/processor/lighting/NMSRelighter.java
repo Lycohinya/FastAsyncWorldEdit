@@ -70,6 +70,17 @@ public class NMSRelighter implements Relighter {
     private final AtomicBoolean finished = new AtomicBoolean(false);
     private boolean removeFirst;
 
+    //FAWE-Folia - wall-clock deadline for the block-light pass. The client is already repainted off
+    // the sky pass before the block pass runs (see fixLightingSafe), so the block pass is best-effort
+    // and must not monopolise the single relight/queue worker - a large //paste that grinds it for
+    // minutes was blocking the next command (e.g. //undo). 0 disables the cap.
+    private static final long BLOCK_LIGHT_BUDGET_MS = Long.getLong("fawe.folia.blockLightBudgetMs", 3000L);
+    private volatile long blockLightDeadline = Long.MAX_VALUE;
+
+    private boolean blockLightBudgetExceeded() {
+        return System.currentTimeMillis() > blockLightDeadline;
+    }
+
     public NMSRelighter(IQueueExtent<?> queue) {
         this(queue, null);
     }
@@ -221,6 +232,15 @@ public class NMSRelighter implements Relighter {
 
         Iterator<Map.Entry<Long, long[][][]>> iter = map.entrySet().iterator();
         while (iter.hasNext() && size-- > 0) {
+            if (blockLightBudgetExceeded()) {
+                //FAWE-Folia - out of time; the client already has the blocks + sky light, block light
+                // on what is left settles on the next natural relight
+                if (DEBUG_RELIGHT) {
+                    LOGGER.warn("[FAWE-Folia] relighter block pass hit its {}ms budget; {} chunk(s) not block-lit",
+                            BLOCK_LIGHT_BUDGET_MS, size + 1);
+                }
+                return;
+            }
             Map.Entry<Long, long[][][]> entry = iter.next();
             long index = entry.getKey();
             long[][][] blocks = entry.getValue();
@@ -274,6 +294,9 @@ public class NMSRelighter implements Relighter {
         }
 
         while (!lightRemovalQueue.isEmpty()) {
+            if (blockLightBudgetExceeded()) {
+                return;
+            }
             LightRemovalNode val = lightRemovalQueue.poll();
             BlockVector3 node = val.pos();
             int lightLevel = val.previous();
@@ -345,6 +368,9 @@ public class NMSRelighter implements Relighter {
         }
 
         while (!lightPropagationQueue.isEmpty()) {
+            if (blockLightBudgetExceeded()) {
+                return;
+            }
             BlockVector3 node = lightPropagationQueue.poll();
             ChunkHolder<?> iChunk = (ChunkHolder<?>) queue.getOrCreateChunk(node.x() >> 4, node.z() >> 4);
             if (!iChunk.isInit()) {
@@ -900,9 +926,14 @@ public class NMSRelighter implements Relighter {
             LOGGER.warn("[FAWE-Folia] relighter fixLightingSafe(sky={}) - starting block pass", sky);
         }
         try {
+            if (Fawe.isFoliaServer() && BLOCK_LIGHT_BUDGET_MS > 0) {
+                blockLightDeadline = System.currentTimeMillis() + BLOCK_LIGHT_BUDGET_MS;
+            }
             fixBlockLighting();
         } catch (Throwable t) {
             LOGGER.warn("[FAWE-Folia] relighter block pass aborted ({}); chunks already repainted", t.toString());
+        } finally {
+            blockLightDeadline = Long.MAX_VALUE;
         }
         if (DEBUG_RELIGHT) {
             LOGGER.warn("[FAWE-Folia] relighter fixLightingSafe(sky={}) - block pass done, sending {} chunk(s)", sky,
