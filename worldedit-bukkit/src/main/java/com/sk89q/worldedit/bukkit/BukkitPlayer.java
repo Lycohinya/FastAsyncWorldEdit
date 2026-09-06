@@ -22,6 +22,8 @@ package com.sk89q.worldedit.bukkit;
 import com.fastasyncworldedit.core.configuration.Caption;
 import com.fastasyncworldedit.core.configuration.Settings;
 import com.fastasyncworldedit.core.util.TaskManager;
+import com.github.ssquadteam.fawe.scheduler.FaweScheduler;
+import com.github.ssquadteam.fawe.scheduler.RegionSync;
 import com.sk89q.util.StringUtil;
 import com.sk89q.wepif.VaultResolver;
 import com.sk89q.worldedit.WorldEdit;
@@ -164,7 +166,8 @@ public class BukkitPlayer extends AbstractPlayerActor {
     public void giveItem(BaseItemStack itemStack) {
         final PlayerInventory inv = player.getInventory();
         ItemStack newItem = BukkitAdapter.adapt(itemStack);
-        TaskManager.taskManager().sync(() -> {
+        //FAWE-Folia start - a player's inventory belongs to the player, and TaskManager#sync runs inline there
+        RegionSync.supplyAtEntity(player, () -> {
             if (itemStack.getType().id().equalsIgnoreCase(WorldEdit.getInstance().getConfiguration().wandItem)) {
                 inv.remove(newItem);
             }
@@ -187,6 +190,7 @@ public class BukkitPlayer extends AbstractPlayerActor {
             player.updateInventory();
             return null;
         });
+        //FAWE-Folia end
     }
     //FAWE end
 
@@ -243,14 +247,14 @@ public class BukkitPlayer extends AbstractPlayerActor {
         }
         org.bukkit.World finalWorld = world;
         //FAWE end
-        return TaskManager.taskManager().sync(() -> player.teleport(new Location(
-                finalWorld,
-                pos.x(),
-                pos.y(),
-                pos.z(),
-                yaw,
-                pitch
-        )));
+        //FAWE-Folia start - a regionised server can only move a player across regions asynchronously
+        Location destination = new Location(finalWorld, pos.x(), pos.y(), pos.z(), yaw, pitch);
+        if (FaweScheduler.isFolia()) {
+            player.teleportAsync(destination);
+            return true;
+        }
+        //FAWE-Folia end
+        return TaskManager.taskManager().sync(() -> player.teleport(destination));
     }
 
     @Override
@@ -364,6 +368,12 @@ public class BukkitPlayer extends AbstractPlayerActor {
 
     @Override
     public boolean setLocation(com.sk89q.worldedit.util.Location location) {
+        //FAWE-Folia start - a regionised server can only move a player across regions asynchronously
+        if (FaweScheduler.isFolia()) {
+            player.teleportAsync(BukkitAdapter.adapt(location));
+            return true;
+        }
+        //FAWE-Folia end
         return player.teleport(BukkitAdapter.adapt(location));
     }
 

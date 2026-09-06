@@ -28,7 +28,8 @@ import com.fastasyncworldedit.core.internal.exception.FaweException;
 import com.fastasyncworldedit.core.nbt.FaweCompoundTag;
 import com.fastasyncworldedit.core.queue.IChunkGet;
 import com.fastasyncworldedit.core.queue.implementation.packet.ChunkPacket;
-import com.fastasyncworldedit.core.util.TaskManager;
+import com.github.ssquadteam.fawe.scheduler.FaweScheduler;
+import com.github.ssquadteam.fawe.scheduler.RegionSync;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Sets;
 import com.sk89q.worldedit.EditSession;
@@ -149,7 +150,10 @@ public class BukkitWorld extends AbstractWorld {
     public List<com.sk89q.worldedit.entity.Entity> getEntities(Region region) {
         World world = getWorld();
 
-        List<Entity> ents = TaskManager.taskManager().sync(world::getEntities);
+        //FAWE-Folia start - entity lists belong to the region owning the queried area
+        BlockVector3 min = region.getMinimumPoint();
+        List<Entity> ents = RegionSync.supply(world, min.x(), min.y(), min.z(), world::getEntities);
+        //FAWE-Folia end
         List<com.sk89q.worldedit.entity.Entity> entities = new ArrayList<>();
         for (Entity ent : ents) {
             if (region.contains(BukkitAdapter.asBlockVector(ent.getLocation()))) {
@@ -163,7 +167,10 @@ public class BukkitWorld extends AbstractWorld {
     public List<com.sk89q.worldedit.entity.Entity> getEntities() {
         List<com.sk89q.worldedit.entity.Entity> list = new ArrayList<>();
 
-        List<Entity> ents = TaskManager.taskManager().sync(getWorld()::getEntities);
+        //FAWE-Folia start - entity lists belong to a region, and the world spawn is as good an anchor as any
+        World world = getWorld();
+        List<Entity> ents = RegionSync.supply(world.getSpawnLocation(), world::getEntities);
+        //FAWE-Folia end
         for (Entity entity : ents) {
             list.add(BukkitAdapter.adapt(entity));
         }
@@ -173,9 +180,12 @@ public class BukkitWorld extends AbstractWorld {
     @Override
     public int removeEntities(final Region region) {
         List<com.sk89q.worldedit.entity.Entity> entities = getEntities(region);
-        return TaskManager.taskManager().sync(() -> entities.stream()
+        //FAWE-Folia start - removal belongs to the region owning the area the entities were found in
+        BlockVector3 min = region.getMinimumPoint();
+        return RegionSync.supply(getWorld(), min.x(), min.y(), min.z(), () -> entities.stream()
                 .mapToInt(entity -> entity.remove() ? 1 : 0).sum()
         );
+        //FAWE-Folia end
     }
 
     //FAWE: createEntity was moved to IChunkExtent to prevent issues with Async Entity Add.
@@ -302,7 +312,8 @@ public class BukkitWorld extends AbstractWorld {
             return false;
         }
 
-        TaskManager.taskManager().sync(() -> {
+        //FAWE-Folia start - container contents belong to the region owning that block
+        RegionSync.supply(getWorld(), pt.x(), pt.y(), pt.z(), () -> {
             Inventory inven = chest.getInventory();
             if (chest instanceof Chest) {
                 inven = ((Chest) chest).getBlockInventory();
@@ -310,6 +321,7 @@ public class BukkitWorld extends AbstractWorld {
             inven.clear();
             return null;
         });
+        //FAWE-Folia end
         return true;
     }
 
@@ -401,7 +413,12 @@ public class BukkitWorld extends AbstractWorld {
         //FAWE start
         int X = pt.x() >> 4;
         int Z = pt.z() >> 4;
-        if (Fawe.isMainThread()) {
+        //FAWE-Folia start - isMainThread means nothing on a regionised server, and a synchronous getChunkAt from
+        // the wrong region is exactly what it forbids; the asynchronous load is always correct there
+        if (FaweScheduler.isFolia()) {
+            PaperLib.getChunkAtAsync(world, X, Z, true);
+        } else if (Fawe.isMainThread()) {
+            //FAWE-Folia end
             world.getChunkAt(X, Z);
         } else if (PaperSupport.isPaper()) {
             world.getChunkAtAsync(X, Z, true);
@@ -620,8 +637,13 @@ public class BukkitWorld extends AbstractWorld {
                 }
             }
         }
-        Block bukkitBlock = getWorld().getBlockAt(position.x(), position.y(), position.z());
-        bukkitBlock.setBlockData(BukkitAdapter.adapt(block), sideEffects.doesApplyAny());
+        //FAWE-Folia start - the generic fallback writes through the Bukkit API, which the owning region must do
+        RegionSync.supply(getWorld(), position.x(), position.y(), position.z(), () -> {
+            Block bukkitBlock = getWorld().getBlockAt(position.x(), position.y(), position.z());
+            bukkitBlock.setBlockData(BukkitAdapter.adapt(block), sideEffects.doesApplyAny());
+            return null;
+        });
+        //FAWE-Folia end
         return true;
     }
 
