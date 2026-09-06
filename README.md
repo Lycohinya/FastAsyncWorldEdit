@@ -1,100 +1,78 @@
-# FastAsyncWorldEdit
-[![Join us on Discord](https://img.shields.io/discord/268444645527126017.svg?label=&logo=discord&logoColor=ffffff&color=7389D8&labelColor=6A7EC2)](https://discord.gg/intellectualsites)
-[![bStats Servers](https://img.shields.io/bstats/servers/1403)](https://bstats.org/plugin/bukkit/FastAsyncWorldEdit/1403)
-[![Crowdin](https://badges.crowdin.net/e/4a5819fae3fd88234a8ea13bfbb072bb/localized.svg)](https://intellectualsites.crowdin.com/fastasyncworldedit)
+# lycohinya-fawe
 
-## What is FAWE and why should I use it?
+**FastAsyncWorldEdit，重新編到 Lycohinya 的生電核心上。** 測試 / 正式服跑的是 Lecithin(Folia 系:Lophine → 修復 Paper 中間層 API 的分支),上游 FAWE 與社群的幾個 Folia 分支要嘛在 26.2 build 不起來,要嘛能 build 但大範圍 / 超遠距離的 `//copy`+`//paste`、筆刷、`//undo` 會幽靈方塊、卡住、甚至觸發 Folia watchdog 崩潰。這個分支把「在區域化伺服器上真的能用」補完。
 
-FAWE is designed for efficient world editing.
-* Simple to set up and use
-* Extremely configurable
-* Uses minimal CPU/Memory
-* Safe for many players to use
-* Insanely fast when using the slowest mode
+> **不是獨立插件。** 是 [FastAsyncWorldEdit](https://github.com/IntellectualSites/FastAsyncWorldEdit) 的 fork,Folia 排程骨架來自 [ssquadteam/FAWE-Folia](https://github.com/ssquadteam/FAWE-Folia)。這裡只維護「Folia / Paper 26.2」這一段 delta;指令、設定、限制系統等一切照上游,上游文件仍然適用。
 
-FastAsyncWorldEdit is a fork of WorldEdit that has huge speed and memory improvements and considerably more features.  
-If you use other plugins that depend on WorldEdit, simply having FAWE installed will boost their performance.
+## 為什麼有這個分支
 
-## Support
+Lecithin 沒有單一主執行緒,區塊資料的存取被 Moonrise 綁在擁有該區域的執行緒上(`ServerLevel#getCurrentWorldData()` 在別的執行緒回 `null`)。上游 FAWE 假設有主執行緒;上游的 `feature/folia*` 分支與社群 fork 各自補了一部分,但在 26.2 + Lecithin 上仍然會:
 
-If you have any questions or need help with something, please join our Discord server:
-[![](https://discordapp.com/api/guilds/268444645527126017/widget.png?style=banner2)](https://discord.gg/intellectualsites)
+- `//copy` 一塊地、`/tp` 到很遠、`//paste` → 方塊寫進去了(重登看得到)但客戶端一直是舊區塊,得重登才渲染;
+- 大範圍 `//paste` 直接卡住,relight 永遠跑不完;
+- 筆刷 `//br` 在區塊邊界觸發 `FoliaWatchdogThread`「region has not responded」而**整個區域崩潰**;
+- 大 `//paste` 之後的 `//undo` 要排隊等好幾分鐘。
 
-## Downloads
+## 這個分支改了什麼
 
-Releases are available either on Modrinth or on CurseForge.
-- [Modrinth](https://modrinth.com/plugin/fastasyncworldedit/)
-- [CurseForge](https://dev.bukkit.org/projects/fawe)
+所有改動都用 `//FAWE-Folia` 註解標出,細節見 **[FOLIA.md](FOLIA.md)**。
 
-### Experimental Builds
-- [Jenkins](https://ci.athion.net/job/FastAsyncWorldEdit/)
+| 區塊 | 問題 | 處置 |
+|---|---|---|
+| 排程層 | FoliaLib 帶來額外 maven repo / relocate / 不可控的相依 | 換成插件內建的 `com.github.ssquadteam.fawe.scheduler`(來自 ssquad 分支),只暴露 FAWE 實際用到的方法 |
+| 編輯完成器 | 每個區塊用阻塞式 `runAtLocation` 掛在「擁有該區塊的區域」上;該區域在忙 worldgen 或還沒 tick 時整個編輯 hang 死 | 改走 `queueHandler.sync`,由永遠在 tick 的全域區域執行緒排掉;會碰區域狀態的 tile / entity / beacon 任務才個別 `RegionSync.dispatch` 回自己的區域 |
+| 區塊重繪 | 只送給「追蹤該區塊」的玩家,長距 `/tp` 後追蹤還沒建好 → 送給 0 人 → 要重登;而且每個區塊掃全服玩家清單 | 天光階段一跑完就立刻送重繪封包(此時佇列還健康);收件者先算、算不到就不做任何事(不查 holder、不鎖、不序列化整塊封包) |
+| 光照補算 | 遠 / 冷區塊的鄰居讀取阻塞在非同步區塊載入上,relight worker 永遠 hang | `getChunk()` 加 15s 上限(`fawe.folia.chunkLoadTimeoutSeconds`);光照兩個 pass 都包成盡力執行,失敗只記 log、重繪照送 |
+| 光照補算 | 區塊光照 pass 在弱核 / 記憶體吃緊時會佔著唯一的 relight worker 好幾分鐘,卡住下一個指令 | Folia 上加 3s 牆鐘預算(`fawe.folia.blockLightBudgetMs`);超時就收手,沒補完的接縫由下一次自然 relight 收尾 |
+| 區域執行緒 | 筆刷 / 工具動作在區域執行緒上就地跑,收尾 relight 讀到未載入區塊 → `getChunk()` 等一個只有自己能完成的 future → 自我死鎖 → watchdog | 在 tick 執行緒上永不阻塞等區塊載入(`ca.spottedleaf.moonrise.common.util.TickThread.isTickThread()`);不在場就讓那一次讀取快速失敗,relight 跳過該區塊 |
 
-## Features
+**取捨:** 遠 / 大 `//paste` 的方塊會立刻出現,但接縫的**區塊光照**可能短暫不對,等下一次自然 relight 修正。這是拿光照品質換「不 hang、不崩、不用重登」。
 
-* Over 200 Commands
-* Style and translate messages and commands
-* (No setup required) Clipboard web integration (Clipboard)
-* Unlimited `//undo`, per-world history, instant lookups/rollback, and cross-server clipboards
-* Advanced per-player limits (entity, tiles, memory, changes, iterations, regions, inventory)
-* Visualization, targeting modes/masks, and scroll actions
-* Adds lots of powerful new //brushes and //tools.
-* Adds a lot more mask functionality. (new mask syntax, patterns, expressions, source masks)
-* Adds a lot more pattern functionality. (a lot of new pattern syntax and patterns)
-* Adds edit transforms (apply transforms to a source, e.g., on //paste)
-* Adds support for new formats (e.g. Structure Blocks)
-* Instant copying of arbitrary size with `//lazycopy`
-* Auto repair partially corrupt schematic files
-* Biome mixing, in-game world painting, dynamic view distance, vanilla CUI, off-axis rotation, image importing, cave generation,
-  multi-clipboards, interactive messages, schematic visualization, lag prevention, persistent brushes, and A LOT MORE
+> **Credit:** 「編輯完成器走全域 tick queue、區塊封包在 worker 執行緒 inline 送出」這個方向,是跟 [BrilliantTeam/FAWE-Folia](https://github.com/BrilliantTeam/FAWE-Folia)(1.21 的可用 Folia 版)對照確認的。本分支**沒有複製它的程式碼**——上面的天光階段預送、區塊光照時間預算、tick 執行緒不阻塞、`RegionSync` 逾時、收件者優先判斷,都是針對 26.2 / Lecithin 自己寫的。
 
-### Performance
+## 需求
 
-There are several placement modes, each supporting higher throughput than the previous. All editing is processed
-asynchronously, with
-certain tasks being broken up on the main thread. The default mode is chunk placement.
-* Blocks (Bukkit-API) - Only used if chunk placement isn't supported. Still faster than any other plugin on Spigot.
-* Chunks (NMS) - Places entire chunk sections
-* World (CFI) - Used to generate new worlds/regions
+| | |
+|---|---|
+| 伺服器 | **Paper 26.2 / Lecithin**(或其它 Folia 系;非區域化的 Paper/Spigot 也能跑,走上游路徑) |
+| Java | **25** |
+| 版本適配器 | 只保留 **26.1 / 26.2**(`d2b889513`);舊版 adapter 原始碼還在,但不編進 jar |
 
-### Protection Plugins
+## 安裝
 
-The following plugins are supported with Bukkit:
-* [WorldGuard](https://dev.bukkit.org/projects/worldguard)
-* [PlotSquared](https://www.spigotmc.org/resources/77506/)
+把 `lycohinya-fawe.jar` 放進 `plugins/`。設定沿用上游的 `plugins/FastAsyncWorldEdit/config.yml`。
 
-### Logging and Rollback
+Folia 專屬的開關全部是 JVM `-D` 參數(預設值即可,只有排障時才動):
 
-By default you can use `//inspect` and `//history rollback` to search and restore changes. To reduce disk usage, increase the
-compression level and buffer size. To bypass logging, use `//fast`.
+| 參數 | 預設 | 作用 |
+|---|---|---|
+| `fawe.folia.blockLightBudgetMs` | `3000` | 區塊光照 pass 的牆鐘預算;`0` = 不限制 |
+| `fawe.folia.chunkLoadTimeoutSeconds` | `15` | FAWE worker 等單一區塊載入的上限 |
+| `fawe.folia.regionSyncTimeoutSeconds` | `20` | `RegionSync` 區域跳轉等待上限 |
+| `fawe.folia.debugSend` | `true` | 記錄每次區塊重繪的收件者數 / 略過原因(排完 root cause 後關掉) |
+| `fawe.folia.debugRelight` | `true` | 記錄 relight 每次 flush 的區塊數與 sky/block pass 邊界(同上) |
 
-### Developer API
+## Folia 行為差異
 
-FAWE maintains API compatibility with WorldEdit, so you can use the normal WorldEdit API asynchronously.
-FAWE also has some asynchronous wrappers for the Bukkit API.
-The wiki has examples for various things like reading NBT, modifying world files, pasting schematics, splitting up tasks, lighting, etc.
-If you need help with anything, hop on [Discord](https://discord.gg/intellectualsites).
+完整清單見 **[FOLIA.md](FOLIA.md)**。重點:
 
-## Documentation
+- **傳送是非同步的**(`teleportAsync`,樂觀回報成功)。
+- **光照用 FAWE 自己的 `NMSRelighter`,不是 starlight**(regionised 伺服器上 starlight relighter 不可用)。
+- **tick limiter 關閉**(那套計數器不是執行緒安全的,1.12 起就沒動過);把 `tick-limiter.enabled` 設 `false` 消掉警告。
+- **大 / 遠 `//paste` 的方塊即時渲染**,接縫光照由自然 relight 收尾。
 
-* [Wiki](https://intellectualsites.github.io/fastasyncworldedit-documentation/)
-* [Javadocs](https://intellectualsites.github.io/fastasyncworldedit-javadocs/)
+## 建置
 
-## Contributing
+```bash
+./gradlew :worldedit-bukkit:shadowJar   # → worldedit-bukkit/build/libs/lycohinya-fawe.jar
+```
 
-Want to add new features to FastAsyncWorldEdit or fix bugs yourself? You can get the game running, with FastAsyncWorldEdit, from the code here:
+需要 JDK 25(gradle toolchain)。`./gradlew build` 會連 spigot 版(`-Bukkit-`,本分支不用)一起編。
 
-For additional information about compiling FastAsyncWorldEdit, read the [compiling documentation](https://github.com/IntellectualSites/FastAsyncWorldEdit/blob/main/COMPILING.adoc).
+## 上游與 credit
 
-## Special thanks
-
-
-[![JetBrains logo.](https://resources.jetbrains.com/storage/products/company/brand/logos/jetbrains.svg)](https://jb.gg/OpenSource)
-<br>
-The creators of IntelliJ IDEA support us with their Open Source Licenses.
-
-<a href="https://yourkit.com/"><img src="https://www.yourkit.com/images/yklogo.png" width="200">
-</a>
-
-Thank you to YourKit for supporting our product by providing us with their innovative and intelligent tools
-for monitoring and profiling Java and .NET applications.
-YourKit is the creator of [YourKit Java Profiler](https://www.yourkit.com/java/profiler/), [YourKit .NET Profiler](https://www.yourkit.com/.net/profiler/), and [YourKit YouMonitor](https://www.yourkit.com/youmonitor/).
+- Fork 自 **[IntellectualSites/FastAsyncWorldEdit](https://github.com/IntellectualSites/FastAsyncWorldEdit)**。
+- Folia 排程骨架(`com.github.ssquadteam.fawe.scheduler`、`FOLIA.md` 記錄的 ownership 規則)來自 **[ssquadteam/FAWE-Folia](https://github.com/ssquadteam/FAWE-Folia)**。
+- 幽靈方塊那條的修法方向,跟 **[BrilliantTeam/FAWE-Folia](https://github.com/BrilliantTeam/FAWE-Folia)**(1.21)對照確認過——**沒有複製程式碼**,26.2 專屬的修正是自己寫的。
+- 授權沿用上游 FAWE(見 [`LICENSE.txt`](LICENSE.txt) / [`NOTICE.txt`](NOTICE.txt));本分支的修改同樣依該授權釋出。
+- 上游的使用說明、指令清單、限制系統文件全部仍然有效,請優先參考上游 wiki 與 Discord。

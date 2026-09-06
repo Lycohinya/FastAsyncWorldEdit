@@ -185,7 +185,9 @@ tasks.register<ShadowJar>("reobfShadowJar") {
 }
 
 tasks.named<ShadowJar>("shadowJar") {
-    archiveFileName.set("${rootProject.name}-Paper-${project.version}.${archiveExtension.getOrElse("jar")}")
+    // Lycohinya: the Paper/Folia build is the only one this fork ships; give it a stable, versionless
+    // name so the server's plugins/ entry never has to change between builds.
+    archiveFileName.set("lycohinya-fawe.jar")
     configurations.add(adapters)
     manifest {
         attributes(

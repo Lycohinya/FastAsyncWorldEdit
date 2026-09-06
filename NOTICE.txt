@@ -1,3 +1,15 @@
+Fork lineage (lycohinya-fawe)
+
+  This repository is a fork of FastAsyncWorldEdit (IntellectualSites), rebuilt for
+  Lecithin / Paper 26.2 (a Folia-lineage server core). The in-plugin Folia
+  scheduler under com.github.ssquadteam.fawe.scheduler and the ownership rules in
+  FOLIA.md originate from ssquadteam/FAWE-Folia. The approach taken for the
+  post-edit chunk repaint on a regionised server (finalizer chain on the global
+  tick queue; chunk packet built and sent inline on the FAWE worker thread) was
+  cross-checked against BrilliantTeam/FAWE-Folia; no code was copied from it.
+  All three upstreams are used under FastAsyncWorldEdit's own licence (see
+  LICENSE.txt).
+
 This project uses code from the following projects. In some cases the code used may be modified.
 
 SnakeYAML

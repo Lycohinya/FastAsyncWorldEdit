@@ -36,21 +36,17 @@ jobs:
           # Extract version from gradle.properties or build output
           VERSION=$(./gradlew -q properties --project-dir . | awk -F": " '/^version:/ {print $2; exit}')
           if [[ -z "$VERSION" ]]; then
-            # Fallback: extract from jar filename
-            VERSION=$(ls worldedit-bukkit/build/libs/FastAsyncWorldEdit-Paper-*.jar 2>/dev/null | head -n 1 | sed 's/.*Paper-\(.*\)\.jar/\1/')
-          fi
-          if [[ -z "$VERSION" ]]; then
             echo "Failed to determine version" >&2
             exit 1
           fi
           SHORT_SHA=$(git rev-parse --short HEAD)
           TAG="v${VERSION//-SNAPSHOT/}-${SHORT_SHA}"
-          RELEASE_NAME="FastAsyncWorldEdit ${VERSION} - ${SHORT_SHA}"
-          
-          # Find the Paper artifact
-          ARTIFACT=$(ls worldedit-bukkit/build/libs/FastAsyncWorldEdit-Paper-*.jar 2>/dev/null | head -n 1 || true)
+          RELEASE_NAME="lycohinya-fawe ${VERSION} - ${SHORT_SHA}"
+
+          # Find the Paper/Folia artifact
+          ARTIFACT=$(ls worldedit-bukkit/build/libs/lycohinya-fawe.jar 2>/dev/null | head -n 1 || true)
           if [[ -z "$ARTIFACT" ]]; then
-            echo "Could not find FastAsyncWorldEdit-Paper JAR" >&2
+            echo "Could not find lycohinya-fawe.jar" >&2
             ls -la worldedit-bukkit/build/libs || true
             exit 1
           fi
