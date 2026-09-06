@@ -384,7 +384,6 @@ public final class PaperweightPlatformAdapter extends NMSAdapter {
         // paste shows only after a relog). Off Folia, keep the upstream hop onto the tick executor.
         Runnable send = () -> {
             try {
-                ChunkPos pos = levelChunk.getPos();
                 ClientboundLevelChunkWithLightPacket packet;
                 if (PaperSupport.isPaper()) {
                     packet = new ClientboundLevelChunkWithLightPacket(
@@ -403,7 +402,7 @@ public final class PaperweightPlatformAdapter extends NMSAdapter {
                         null
                     );
                 }
-                nearbyPlayers(nmsWorld, pos).forEach(p -> p.connection.send(packet));
+                nearbyPlayers(nmsWorld, chunkX, chunkZ).forEach(p -> p.connection.send(packet));
             } finally {
                 NMSAdapter.endChunkPacketSend(nmsWorld.getWorld().getName(), pair, lockHolder);
             }
@@ -416,8 +415,31 @@ public final class PaperweightPlatformAdapter extends NMSAdapter {
         //FAWE-Folia end
     }
 
-    private static List<ServerPlayer> nearbyPlayers(ServerLevel serverLevel, ChunkPos coordIntPair) {
-        return serverLevel.getChunkSource().chunkMap.getPlayers(coordIntPair, false);
+    private static List<ServerPlayer> nearbyPlayers(ServerLevel serverLevel, int chunkX, int chunkZ) {
+        //FAWE-Folia start - ChunkMap#getPlayers(pos, false) reads the per-chunk tracking set, which is
+        // maintained on the region thread; read from a FAWE worker it can come back empty - most
+        // visibly right after a long /tp, while the player's tracking at the destination is still
+        // settling - so the repaint packet reaches nobody and the edit only appears after a relog.
+        // Union it with a scan of the server's own (copy-on-write, thread-safe) player list by chunk
+        // distance. Over-selecting is harmless: the client drops a chunk packet it has no slot for.
+        List<ServerPlayer> tracked = serverLevel.getChunkSource().chunkMap.getPlayers(new ChunkPos(chunkX, chunkZ), false);
+        int radius = MinecraftServer.getServer().getPlayerList().getViewDistance() + 1;
+        List<ServerPlayer> out = null;
+        for (ServerPlayer player : MinecraftServer.getServer().getPlayerList().getPlayers()) {
+            if (player.level() != serverLevel) {
+                continue;
+            }
+            BlockPos bp = player.blockPosition();
+            if (Math.abs((bp.getX() >> 4) - chunkX) <= radius && Math.abs((bp.getZ() >> 4) - chunkZ) <= radius
+                    && !tracked.contains(player)) {
+                if (out == null) {
+                    out = new ArrayList<>(tracked);
+                }
+                out.add(player);
+            }
+        }
+        return out != null ? out : tracked;
+        //FAWE-Folia end
     }
 
     /*
