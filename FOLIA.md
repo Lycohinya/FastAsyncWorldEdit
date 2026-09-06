@@ -135,6 +135,24 @@ into `worldedit-core`, which has no Bukkit classes of its own.
   never sent at all. The blocks were on disk but the client kept its stale chunk until it
   reloaded it (a relog); near the command it worked only because the player's own tickets kept
   those chunks live. Off Folia the send still hops to the server tick executor, as upstream.
+- **The edit finalizer chain drains on the global region tick queue.**
+  `AbstractBukkitGetBlocks#handleCallFinalizer` runs each chunk's sync-task chain (light-correct
+  flag, tile / entity / beacon tasks, the send callback) through `queueHandler.sync(chain)`, as
+  upstream does. On Folia that queue is drained by `QueueHandler#run` on the global region
+  thread every tick, so many chunks batch into one sweep on a thread that is always ticking. The
+  earlier per-chunk `runAtLocation` that blocked the edit on the region owning each chunk is not
+  used: for a `//paste` landing in a region that is busy with worldgen or is not yet ticking,
+  those blocking tasks strand and the whole edit hangs, so no repaint is ever sent (the paste
+  shows only after a relog). The four sync tasks that do touch region-owned world state - beacon
+  teardown, entity removal, entity spawn, tile-entity load - are each wrapped in
+  `RegionSync.dispatch` at the chunk's block position, so they run on the owning region off the
+  global drain and run inline off Folia. `Level#getBlockEntity` in the tile task dereferences
+  `getCurrentWorldData()`, which is null on the global region thread, hence the wrap.
+- **Temporary diagnostic: `-Dfawe.folia.debugRelight` (default on).** `NMSRelighter` logs, per
+  relight flush, how many chunks were queued and how many entered the send loop, so an
+  under-sending far `//paste` can be told apart from a lost packet in `sendChunk`
+  (`-Dfawe.folia.debugSend`, also default on). Turn both off once the far-paste repaint is
+  confirmed end to end.
 
 ## Adding Folia-aware code
 

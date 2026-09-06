@@ -850,7 +850,14 @@ public class NMSRelighter implements Relighter {
 
     public void fixLightingSafe(boolean sky) {
         if (isEmpty()) {
+            if (DEBUG_RELIGHT) {
+                LOGGER.warn("[FAWE-Folia] relighter fixLightingSafe(sky={}) - nothing queued (isEmpty)", sky);
+            }
             return;
+        }
+        if (DEBUG_RELIGHT) {
+            LOGGER.warn("[FAWE-Folia] relighter fixLightingSafe(sky={}) - queued sky={} send={}", sky,
+                    skyToRelight.size() + extendSkyToRelight.size(), chunksToSend.size());
         }
         if (sky) {
             fixSkyLighting();
@@ -917,10 +924,23 @@ public class NMSRelighter implements Relighter {
         close();
     }
 
+    //FAWE-Folia - temporary: the post-edit chunk repaint on a regionised server has been under-sending
+    // for a //paste that lands outside the command's origin region. This says, per relight flush, how
+    // many chunks entered the send loop and which. Toggle with -Dfawe.folia.debugRelight=false.
+    private static final boolean DEBUG_RELIGHT = Boolean.parseBoolean(System.getProperty("fawe.folia.debugRelight", "true"));
+
     public synchronized void sendChunks() {
         RunnableVal<Object> runnable = new RunnableVal<>() {
             @Override
             public void run(Object value) {
+                if (DEBUG_RELIGHT) {
+                    StringBuilder coords = new StringBuilder();
+                    for (long p : chunksToSend.keySet()) {
+                        coords.append(coords.length() == 0 ? "" : " ")
+                                .append(MathMan.unpairIntX(p)).append(',').append(MathMan.unpairIntY(p));
+                    }
+                    LOGGER.warn("[FAWE-Folia] relighter sendChunks: {} chunk(s) [{}]", chunksToSend.size(), coords);
+                }
                 Iterator<Map.Entry<Long, Integer>> iter = chunksToSend.entrySet().iterator();
                 while (iter.hasNext()) {
                     Map.Entry<Long, Integer> entry = iter.next();
