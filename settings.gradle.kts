@@ -55,7 +55,12 @@ includeBuild("build-logic")
 
 include("worldedit-libs")
 
-listOf("1_21", "1_21_4", "1_21_5", "1_21_6", "1_21_9", "1_21_11", "26.1", "26.2").forEach {
+// Lycohinya fork: only build the adapters we deploy against (Paper/Lecithin 26.x).
+// Legacy 1.21.x adapters are dropped here because their paperweight `remapMinecraft`
+// step runs the pinned codebook-cli 1.0.14, whose bundled ASM cannot read the
+// Java 25 toolchain's class files ("Unsupported class file major version 69").
+// The 26.x adapters use the mache/runCodebook path and are unaffected.
+listOf("26.1", "26.2").forEach {
     include("worldedit-bukkit:adapters:adapter-$it")
 }
 
