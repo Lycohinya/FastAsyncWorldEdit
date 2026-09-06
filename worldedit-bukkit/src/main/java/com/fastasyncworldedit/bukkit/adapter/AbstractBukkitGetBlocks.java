@@ -12,12 +12,10 @@ import com.fastasyncworldedit.core.queue.implementation.QueueHandler;
 import com.fastasyncworldedit.core.queue.implementation.blocks.CharGetBlocks;
 import com.fastasyncworldedit.core.util.MemUtil;
 import com.fastasyncworldedit.core.util.task.FaweThreadUtil;
-import com.github.ssquadteam.fawe.scheduler.FaweScheduler;
 import com.sk89q.worldedit.extent.Extent;
 import com.sk89q.worldedit.internal.util.LogManagerCompat;
 import com.sk89q.worldedit.util.formatting.text.TextComponent;
 import org.apache.logging.log4j.Logger;
-import org.bukkit.Location;
 
 import java.util.List;
 import java.util.concurrent.Callable;
@@ -181,21 +179,18 @@ public abstract class AbstractBukkitGetBlocks<ServerLevel, LevelChunk> extends C
                     throw e;
                 }
             };
-            //FAWE-Folia start - a regionised server has no global main thread; run the chain where the chunk lives
-            if (FaweScheduler.isFolia()) {
-                Location anchor = new Location(getBukkitWorld(), chunkX << 4, 0, chunkZ << 4);
-                CompletableFuture<Future<?>> regionResult = new CompletableFuture<>();
-                FaweScheduler.scheduler().runAtLocation(anchor, () -> {
-                    try {
-                        regionResult.complete(chain.call());
-                    } catch (Throwable e) {
-                        regionResult.completeExceptionally(e);
-                    }
-                });
-                //noinspection unchecked - required at compile time
-                return (T) (Future) regionResult;
-            }
-            //FAWE-Folia end
+            //FAWE-Folia - the finalizer chain runs through the shared sync queue on every platform.
+            // On Folia that queue is drained on the global region thread every tick with a time
+            // budget, so many chunks' finalizers batch into one sweep. The earlier fork code
+            // instead scheduled a blocking runAtLocation() per chunk against the region owning that
+            // chunk, and the edit stalled on it: for a paste landing in freshly generating terrain
+            // that region thread is busy with worldgen, so each chunk's finalizer queued behind it
+            // and the whole paste crawled. For a pure-block edit the only sync task is the
+            // light-correct flag flip, which is safe on the global region thread. A clipboard that
+            // also carries tile entities or entities now loads/spawns those from the global region
+            // thread too - the same trade-off the BrilliantTeam/FAWE-Folia fork makes; if a
+            // regionised build rejects that, move those two tasks to their own per-position
+            // runAtLocation in the version adapter rather than bringing back the per-chunk block.
             //noinspection unchecked - required at compile time
             return (T) (Future) queueHandler.sync(chain);
         } else {
