@@ -859,28 +859,43 @@ public class NMSRelighter implements Relighter {
             LOGGER.warn("[FAWE-Folia] relighter fixLightingSafe(sky={}) - queued sky={} send={}", sky,
                     skyToRelight.size() + extendSkyToRelight.size(), chunksToSend.size());
         }
-        if (sky) {
-            fixSkyLighting();
-        } else {
-            synchronized (this) {
-                Map<Long, RelightSkyEntry> map = getSkyMap();
-                Iterator<Map.Entry<Long, RelightSkyEntry>> iter = map.entrySet().iterator();
-                while (iter.hasNext()) {
-                    Map.Entry<Long, RelightSkyEntry> entry = iter.next();
-                    chunksToSend.put(entry.getKey(), entry.getValue().bitmask);
-                    iter.remove();
+        //FAWE-Folia start - a light pass reads chunks around the edit through the queue GET; on a
+        // regionised server a neighbour chunk that needs generating in a far, cold area can make that
+        // read fail (bounded now, not an infinite hang - see PaperweightGetBlocks#getChunk). Do not
+        // let that swallow the repaint: chunksToSend is filled by the sky pass before the block pass,
+        // so on any light-pass failure we still fall through to sendChunks() and the client is
+        // repainted (lighting on the seam settles on the next natural relight).
+        try {
+            if (sky) {
+                fixSkyLighting();
+            } else {
+                synchronized (this) {
+                    Map<Long, RelightSkyEntry> map = getSkyMap();
+                    Iterator<Map.Entry<Long, RelightSkyEntry>> iter = map.entrySet().iterator();
+                    while (iter.hasNext()) {
+                        Map.Entry<Long, RelightSkyEntry> entry = iter.next();
+                        chunksToSend.put(entry.getKey(), entry.getValue().bitmask);
+                        iter.remove();
+                    }
                 }
             }
+        } catch (Throwable t) {
+            LOGGER.warn("[FAWE-Folia] relighter sky pass aborted ({}); repaint still sent", t.toString());
         }
         if (DEBUG_RELIGHT) {
             LOGGER.warn("[FAWE-Folia] relighter fixLightingSafe(sky={}) - sky pass done, starting block pass", sky);
         }
-        fixBlockLighting();
+        try {
+            fixBlockLighting();
+        } catch (Throwable t) {
+            LOGGER.warn("[FAWE-Folia] relighter block pass aborted ({}); repaint still sent", t.toString());
+        }
         if (DEBUG_RELIGHT) {
             LOGGER.warn("[FAWE-Folia] relighter fixLightingSafe(sky={}) - block pass done, sending {} chunk(s)", sky,
                     chunksToSend.size());
         }
         sendChunks();
+        //FAWE-Folia end
     }
 
     public void fixBlockLighting() {
@@ -955,10 +970,15 @@ public class NMSRelighter implements Relighter {
                     int bitMask = entry.getValue();
                     int x = MathMan.unpairIntX(pair);
                     int z = MathMan.unpairIntY(pair);
-                    ChunkHolder<?> chunk = (ChunkHolder<?>) queue.getOrCreateChunk(x, z);
-                    chunk.setBitMask(bitMask);
-                    chunk.flushLightToGet();
-                    Fawe.platform().getPlatformAdapter().sendChunk(chunk.getOrCreateGet(), bitMask, true);
+                    try {
+                        ChunkHolder<?> chunk = (ChunkHolder<?>) queue.getOrCreateChunk(x, z);
+                        chunk.setBitMask(bitMask);
+                        chunk.flushLightToGet();
+                        Fawe.platform().getPlatformAdapter().sendChunk(chunk.getOrCreateGet(), bitMask, true);
+                    } catch (Throwable t) {
+                        //FAWE-Folia - one chunk failing to resend must not skip the rest of the paste
+                        LOGGER.warn("[FAWE-Folia] relighter could not resend chunk {},{}: {}", x, z, t.toString());
+                    }
                     iter.remove();
                 }
                 finished.set(true);

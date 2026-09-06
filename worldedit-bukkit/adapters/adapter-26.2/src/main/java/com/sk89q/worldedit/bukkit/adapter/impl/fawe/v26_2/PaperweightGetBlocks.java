@@ -954,11 +954,22 @@ public class PaperweightGetBlocks extends AbstractBukkitGetBlocks<ServerLevel, L
                 levelChunk = this.levelChunk;
                 if (levelChunk == null) {
                     try {
-                        this.levelChunk = levelChunk = ensureLoaded(this.serverLevel).get();
-                    } catch (InterruptedException | ExecutionException e) {
+                        //FAWE-Folia start - never wait forever. On a regionised server ensureLoaded ends in
+                        // World#getChunkAtAsync; if that chunk needs generating in a far, cold area while the
+                        // server is already saturated (a large //paste right after a long /tp) the future can
+                        // stall for minutes, hanging the FAWE worker - most visibly the relighter reading a
+                        // neighbour chunk, which then never sends the post-edit repaint (ghost blocks until
+                        // relog). Cap the wait and fail this one read instead; callers that can carry on
+                        // without the chunk (the relighter) catch it and still flush the repaint.
+                        long timeoutSeconds = Long.getLong("fawe.folia.chunkLoadTimeoutSeconds", 15L);
+                        this.levelChunk = levelChunk = timeoutSeconds > 0
+                                ? ensureLoaded(this.serverLevel).get(timeoutSeconds, java.util.concurrent.TimeUnit.SECONDS)
+                                : ensureLoaded(this.serverLevel).get();
+                    } catch (InterruptedException | ExecutionException | java.util.concurrent.TimeoutException e) {
+                        //FAWE-Folia end
                         LOGGER.error("Could not get chunk at {},{}", chunkX, chunkZ, e);
                         throw new FaweException(
-                                TextComponent.of("Could not get chunk at " + chunkX + "," + chunkZ + ": " + e.getMessage()),
+                                TextComponent.of("Could not get chunk at " + chunkX + "," + chunkZ + ": " + e),
                                 FaweException.Type.OTHER,
                                 false
                         );
