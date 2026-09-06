@@ -954,17 +954,26 @@ public class PaperweightGetBlocks extends AbstractBukkitGetBlocks<ServerLevel, L
                 levelChunk = this.levelChunk;
                 if (levelChunk == null) {
                     try {
-                        //FAWE-Folia start - never wait forever. On a regionised server ensureLoaded ends in
-                        // World#getChunkAtAsync; if that chunk needs generating in a far, cold area while the
-                        // server is already saturated (a large //paste right after a long /tp) the future can
-                        // stall for minutes, hanging the FAWE worker - most visibly the relighter reading a
-                        // neighbour chunk, which then never sends the post-edit repaint (ghost blocks until
-                        // relog). Cap the wait and fail this one read instead; callers that can carry on
-                        // without the chunk (the relighter) catch it and still flush the repaint.
+                        //FAWE-Folia start - never wait forever, and never wait at all on a tick thread.
+                        // ensureLoaded ends in World#getChunkAtAsync, whose completion is driven by the
+                        // region tick loop. A brush and every tool action run inline on the region
+                        // thread (PlatformManager keeps tool work there); blocking that thread on the
+                        // load self-deadlocks and Folia's watchdog then kills the region. So: if the
+                        // chunk is not already resident and we are on a tick thread, fail this read
+                        // immediately - the only caller that reaches an unloaded chunk here is the
+                        // relighter reading a neighbour of the edit, and it catches this and skips it.
+                        // A FAWE worker may still wait, but capped, so a far/cold chunk during a large
+                        // //paste cannot hang the worker for minutes.
+                        CompletableFuture<LevelChunk> chunkFuture = ensureLoaded(this.serverLevel);
+                        if (FaweScheduler.isFolia() && !chunkFuture.isDone()
+                                && ca.spottedleaf.moonrise.common.util.TickThread.isTickThread()) {
+                            throw new java.util.concurrent.TimeoutException(
+                                    "chunk " + chunkX + "," + chunkZ + " not resident; refusing to block a region thread");
+                        }
                         long timeoutSeconds = Long.getLong("fawe.folia.chunkLoadTimeoutSeconds", 15L);
                         this.levelChunk = levelChunk = timeoutSeconds > 0
-                                ? ensureLoaded(this.serverLevel).get(timeoutSeconds, java.util.concurrent.TimeUnit.SECONDS)
-                                : ensureLoaded(this.serverLevel).get();
+                                ? chunkFuture.get(timeoutSeconds, java.util.concurrent.TimeUnit.SECONDS)
+                                : chunkFuture.get();
                     } catch (InterruptedException | ExecutionException | java.util.concurrent.TimeoutException e) {
                         //FAWE-Folia end
                         LOGGER.error("Could not get chunk at {},{}", chunkX, chunkZ, e);
