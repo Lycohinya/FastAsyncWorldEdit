@@ -872,7 +872,14 @@ public class NMSRelighter implements Relighter {
                 }
             }
         }
+        if (DEBUG_RELIGHT) {
+            LOGGER.warn("[FAWE-Folia] relighter fixLightingSafe(sky={}) - sky pass done, starting block pass", sky);
+        }
         fixBlockLighting();
+        if (DEBUG_RELIGHT) {
+            LOGGER.warn("[FAWE-Folia] relighter fixLightingSafe(sky={}) - block pass done, sending {} chunk(s)", sky,
+                    chunksToSend.size());
+        }
         sendChunks();
     }
 

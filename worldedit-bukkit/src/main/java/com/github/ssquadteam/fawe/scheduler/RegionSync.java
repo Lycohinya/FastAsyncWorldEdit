@@ -1,6 +1,8 @@
 package com.github.ssquadteam.fawe.scheduler;
 
 import com.fastasyncworldedit.core.util.TaskManager;
+import com.sk89q.worldedit.internal.util.LogManagerCompat;
+import org.apache.logging.log4j.Logger;
 import org.bukkit.Location;
 import org.bukkit.World;
 import org.bukkit.entity.Entity;
@@ -8,6 +10,8 @@ import org.bukkit.entity.Entity;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.Executor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.function.Supplier;
 
 /**
@@ -22,6 +26,14 @@ import java.util.function.Supplier;
  * blocking a region thread on unrelated work is still a good way to stall a region.</p>
  */
 public final class RegionSync {
+
+    private static final Logger LOGGER = LogManagerCompat.getLogger();
+
+    //FAWE-Folia - a region hop must never block a FAWE worker forever. If the target region is not
+    // ticking (a far, cold area during a large //paste, its short load ticket already expired) the
+    // scheduled supplier never runs and future.join() would hang the edit until the player relogs.
+    // Cap the wait, then fail loud with the offending location so the blocking read can be found.
+    private static final long JOIN_TIMEOUT_SECONDS = Long.getLong("fawe.folia.regionSyncTimeoutSeconds", 20L);
 
     private RegionSync() {
     }
@@ -41,7 +53,10 @@ public final class RegionSync {
         if (!FaweScheduler.isFolia()) {
             return TaskManager.taskManager().sync(supplier);
         }
-        return join(FaweScheduler.scheduler().supplyAtLocation(new Location(world, x, y, z), supplier));
+        return join(
+                FaweScheduler.scheduler().supplyAtLocation(new Location(world, x, y, z), supplier),
+                () -> world.getName() + " @ " + x + "," + y + "," + z + " (chunk " + (x >> 4) + "," + (z >> 4) + ")"
+        );
     }
 
     /**
@@ -56,7 +71,11 @@ public final class RegionSync {
         if (!FaweScheduler.isFolia()) {
             return TaskManager.taskManager().sync(supplier);
         }
-        return join(FaweScheduler.scheduler().supplyAtLocation(location, supplier));
+        return join(
+                FaweScheduler.scheduler().supplyAtLocation(location, supplier),
+                () -> location.getWorld().getName() + " @ " + location.getBlockX() + "," + location.getBlockY() + ","
+                        + location.getBlockZ() + " (chunk " + (location.getBlockX() >> 4) + "," + (location.getBlockZ() >> 4) + ")"
+        );
     }
 
     /**
@@ -71,7 +90,10 @@ public final class RegionSync {
         if (!FaweScheduler.isFolia()) {
             return TaskManager.taskManager().sync(supplier);
         }
-        return join(FaweScheduler.scheduler().supplyAtEntity(entity, supplier));
+        return join(
+                FaweScheduler.scheduler().supplyAtEntity(entity, supplier),
+                () -> "entity " + entity.getType() + " " + entity.getUniqueId()
+        );
     }
 
     /**
@@ -152,10 +174,12 @@ public final class RegionSync {
      * Wait for {@code future}, unwrapping the {@link CompletionException} so callers see the exception their own supplier
      * threw rather than a scheduler-shaped wrapper.
      */
-    private static <T> T join(CompletableFuture<T> future) {
+    private static <T> T join(CompletableFuture<T> future, Supplier<String> target) {
         try {
-            return future.join();
-        } catch (CompletionException e) {
+            return JOIN_TIMEOUT_SECONDS > 0
+                    ? future.get(JOIN_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                    : future.get();
+        } catch (java.util.concurrent.ExecutionException e) {
             Throwable cause = e.getCause();
             if (cause instanceof RuntimeException runtimeException) {
                 throw runtimeException;
@@ -163,8 +187,37 @@ public final class RegionSync {
             if (cause instanceof Error error) {
                 throw error;
             }
-            throw e;
+            throw new CompletionException(cause != null ? cause : e);
+        } catch (TimeoutException e) {
+            // The owning region never ran the task within the cap - almost always a far, cold area
+            // whose region is not ticking. Fail this one read instead of hanging the whole edit; the
+            // caller's chunk stays as it was (a partial repaint), which a relog still fixes.
+            LOGGER.warn(
+                    "[FAWE-Folia] region hop timed out after {}s waiting for {} - the owning region is not"
+                            + " ticking. This chunk's post-edit work is skipped.",
+                    JOIN_TIMEOUT_SECONDS,
+                    target.get(),
+                    new Throwable("region hop stack")
+            );
+            future.cancel(true);
+            throw new RegionHopTimeoutException(target.get());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new CompletionException(e);
         }
+    }
+
+    /**
+     * Thrown by a {@link RegionSync} supply when the owning region did not run the task within the
+     * timeout. A distinct type so callers / FAWE's exception handling can tell it apart from a real
+     * error in the supplier.
+     */
+    public static final class RegionHopTimeoutException extends RuntimeException {
+
+        RegionHopTimeoutException(String target) {
+            super("Region hop to " + target + " timed out; owning region not ticking");
+        }
+
     }
 
 }
