@@ -10,6 +10,7 @@ import com.fastasyncworldedit.core.extent.processor.heightmap.HeightMapType;
 import com.fastasyncworldedit.core.internal.exception.FaweException;
 import com.fastasyncworldedit.core.math.BitArrayUnstretched;
 import com.fastasyncworldedit.core.math.IntPair;
+import com.github.ssquadteam.fawe.scheduler.FaweScheduler;
 import com.github.ssquadteam.fawe.scheduler.RegionSync;
 import com.fastasyncworldedit.core.nbt.FaweCompoundTag;
 import com.fastasyncworldedit.core.queue.IChunkSet;
@@ -196,9 +197,17 @@ public class PaperweightGetBlocks extends AbstractBukkitGetBlocks<ServerLevel, L
 
     @Override
     public FaweCompoundTag tile(final int x, final int y, final int z) {
-        BlockEntity blockEntity = getChunk().getBlockEntity(new BlockPos((x & 15) + (
-                chunkX << 4), y, (z & 15) + (
-                chunkZ << 4)));
+        BlockPos pos = new BlockPos((x & 15) + (chunkX << 4), y, (z & 15) + (chunkZ << 4));
+        //FAWE-Folia start - LevelChunk#getBlockEntity(BlockPos) reads level.getCurrentWorldData()
+        // (its capturedTileEntities map) before falling back to the committed map. On a regionised
+        // server getCurrentWorldData() is null on any thread that owns no region, and this method is
+        // reached from the queue/relight workers, which never own one. The captured map only holds
+        // entities mid block-place capture - never what this read wants - so go straight to the
+        // committed map, which is what tiles() already does.
+        BlockEntity blockEntity = FaweScheduler.isFolia()
+                ? getChunk().getBlockEntities().get(pos)
+                : getChunk().getBlockEntity(pos);
+        //FAWE-Folia end
         if (blockEntity == null) {
             return null;
         }

@@ -86,7 +86,10 @@ into `worldedit-core`, which has no Bukkit classes of its own.
 - `PaperweightFaweAdapter` - feature, structure, and tree generation run on the target
   block's region.
 - `PaperweightGetBlocks` - beacon block entity removal runs on the beacon's region; supplies
-  the Bukkit world for the shared chunk routing above.
+  the Bukkit world for the shared chunk routing above. `tile(x, y, z)` reads the chunk's
+  committed `blockEntities` map directly instead of `LevelChunk#getBlockEntity(BlockPos)`,
+  whose first step dereferences `level.getCurrentWorldData()` - null on any thread that owns
+  no region, which is every thread this read is reached from (the queue and relight workers).
 - `PaperweightPlatformAdapter` - chunk tickets, chunk packets, and the fallback chunk load in
   `ensureLoaded` run on the chunk's region instead of the server tick executor.
 
@@ -108,7 +111,12 @@ into `worldedit-core`, which has no Bukkit classes of its own.
 - **Lighting uses FAWE's own relighter, not starlight.** `StarlightRelighter` batches up to
   32x32 chunks - more than one region - and drives the server light engine for the whole
   batch from the global region thread, which cannot be split by owner. Expect relighting to
-  behave as it does on a server without the starlight relighter available.
+  behave as it does on a server without the starlight relighter available. `NMSRelighter`
+  runs on a FAWE worker thread and reads block state through the adapter's `GetBlocks`; those
+  reads must not touch region-thread-local server state. The one that did -
+  `LevelChunk#getBlockEntity(BlockPos)` via `PaperweightGetBlocks#tile` - is routed around
+  above; an edit that pastes a block entity into a region other than the one the command was
+  issued from used to NPE in `getCurrentWorldData()` at the end of the paste.
 - **Dynamic chunk rendering hops threads.** `RenderListener`'s timer walks every player from
   the global region thread, so each `setViewDistance` is dispatched to its own player and
   applies a tick or so later than it would elsewhere.
