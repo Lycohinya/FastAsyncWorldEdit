@@ -10,6 +10,7 @@ import com.fastasyncworldedit.core.Fawe;
 import com.fastasyncworldedit.core.FaweCache;
 import com.fastasyncworldedit.core.math.BitArrayUnstretched;
 import com.fastasyncworldedit.core.math.IntPair;
+import com.github.ssquadteam.fawe.scheduler.FaweScheduler;
 import com.github.ssquadteam.fawe.scheduler.RegionSync;
 import com.fastasyncworldedit.core.util.MathMan;
 import com.mojang.serialization.DataResult;
@@ -374,8 +375,14 @@ public final class PaperweightPlatformAdapter extends NMSAdapter {
         if (lockHolder.chunkLock == null) {
             return;
         }
-        //FAWE-Folia start - chunk packets belong to the region owning the chunk
-        RegionSync.dispatch(nmsWorld.getWorld(), chunkX << 4, 0, chunkZ << 4, MinecraftServer.getServer(), () -> {
+        //FAWE-Folia start - build and send the chunk packet inline on the calling (FAWE queue /
+        // relight) thread. Netty sends are thread-safe and every read above is a concurrent one,
+        // so this needs no owning-region thread. Handing it to that region's scheduler instead
+        // queues it behind the region's tick, and for a chunk outside the command's origin region
+        // during a large or teleport-distant //paste the task is delayed past FAWE's load ticket:
+        // the resend then fires against an unloaded chunk and the client is never repainted (the
+        // paste shows only after a relog). Off Folia, keep the upstream hop onto the tick executor.
+        Runnable send = () -> {
             try {
                 ChunkPos pos = levelChunk.getPos();
                 ClientboundLevelChunkWithLightPacket packet;
@@ -400,7 +407,12 @@ public final class PaperweightPlatformAdapter extends NMSAdapter {
             } finally {
                 NMSAdapter.endChunkPacketSend(nmsWorld.getWorld().getName(), pair, lockHolder);
             }
-        });
+        };
+        if (FaweScheduler.isFolia()) {
+            send.run();
+        } else {
+            MinecraftServer.getServer().execute(send);
+        }
         //FAWE-Folia end
     }
 

@@ -90,8 +90,10 @@ into `worldedit-core`, which has no Bukkit classes of its own.
   committed `blockEntities` map directly instead of `LevelChunk#getBlockEntity(BlockPos)`,
   whose first step dereferences `level.getCurrentWorldData()` - null on any thread that owns
   no region, which is every thread this read is reached from (the queue and relight workers).
-- `PaperweightPlatformAdapter` - chunk tickets, chunk packets, and the fallback chunk load in
-  `ensureLoaded` run on the chunk's region instead of the server tick executor.
+- `PaperweightPlatformAdapter` - chunk tickets and the fallback chunk load in `ensureLoaded`
+  run on the chunk's region instead of the server tick executor. `sendChunk` is the exception:
+  it builds and sends the post-edit chunk packet inline on the calling worker thread (see the
+  behaviour note below).
 
 ## Behaviour differences on Folia
 
@@ -120,6 +122,19 @@ into `worldedit-core`, which has no Bukkit classes of its own.
 - **Dynamic chunk rendering hops threads.** `RenderListener`'s timer walks every player from
   the global region thread, so each `setViewDistance` is dispatched to its own player and
   applies a tick or so later than it would elsewhere.
+- **Post-edit chunk repaints are sent inline, not region-hopped.** `PaperweightPlatformAdapter
+  .sendChunk` - reached from the queue callback and both relighters - builds the
+  `ClientboundLevelChunkWithLightPacket` and writes it to each nearby player's connection on
+  whatever worker thread called it. The reads it needs (`getPlayerChunk`,
+  `getChunkAtIfLoadedImmediately`, `chunkMap#getPlayers`) are concurrent, and a Netty
+  `Connection#send` is thread-safe, so no owning-region thread is required. Handing the send to
+  the chunk's region scheduler instead - which is what this adapter does for tickets and chunk
+  loads - queued it behind that region's tick; for a chunk outside the command's origin region
+  during a large or teleport-distant `//paste`, FAWE's short load ticket expired and the chunk
+  unloaded before the queued task ran, so the packet was built from a dead `LevelChunk` or
+  never sent at all. The blocks were on disk but the client kept its stale chunk until it
+  reloaded it (a relog); near the command it worked only because the player's own tickets kept
+  those chunks live. Off Folia the send still hops to the server tick executor, as upstream.
 
 ## Adding Folia-aware code
 
