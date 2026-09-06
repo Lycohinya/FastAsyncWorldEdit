@@ -616,18 +616,25 @@ public class PaperweightGetBlocks extends AbstractBukkitGetBlocks<ServerLevel, L
             if (beacons != null && !beacons.isEmpty()) {
                 final List<BlockEntity> finalBeacons = beacons;
 
-                syncTasks.add(() -> {
+                // FAWE-Folia start - this task and the three below touch region-owned world state
+                // (block entities, entities, events). The finalizer chain now drains on the global
+                // region thread, which owns no region, so run each on the region owning this chunk.
+                // RegionSync.dispatch runs the body inline off Folia, so non-regionised behaviour is
+                // exactly as before.
+                syncTasks.add(() -> RegionSync.dispatch(nmsWorld.getWorld(), bx, 0, bz, () -> {
                     for (BlockEntity beacon : finalBeacons) {
                         BeaconBlockEntity.playSound(beacon.getLevel(), beacon.getBlockPos(), SoundEvents.BEACON_DEACTIVATE);
                         new BeaconDeactivatedEvent(CraftBlock.at(beacon.getLevel(), beacon.getBlockPos())).callEvent();
                     }
-                });
+                }));
+                // FAWE-Folia end
             }
 
             Set<UUID> entityRemoves = set.getEntityRemoves();
             if (entityRemoves != null && !entityRemoves.isEmpty()) {
 
-                syncTasks.add(() -> {
+                // FAWE-Folia - run on the region owning this chunk (see note above)
+                syncTasks.add(() -> RegionSync.dispatch(nmsWorld.getWorld(), bx, 0, bz, () -> {
                     Set<UUID> entitiesRemoved = new HashSet<>();
                     final List<Entity> entities = PaperweightPlatformAdapter.getEntities(nmsChunk);
 
@@ -653,13 +660,14 @@ public class PaperweightGetBlocks extends AbstractBukkitGetBlocks<ServerLevel, L
                     // Only save entities that were actually removed to history
                     set.getEntityRemoves().clear();
                     set.getEntityRemoves().addAll(entitiesRemoved);
-                });
+                }));
             }
 
             Collection<FaweCompoundTag> entities = set.entities();
             if (entities != null && !entities.isEmpty()) {
 
-                syncTasks.add(() -> {
+                // FAWE-Folia - run on the region owning this chunk (see note above)
+                syncTasks.add(() -> RegionSync.dispatch(nmsWorld.getWorld(), bx, 0, bz, () -> {
                     Iterator<FaweCompoundTag> iterator = entities.iterator();
                     while (iterator.hasNext()) {
                         final FaweCompoundTag nativeTag = iterator.next();
@@ -727,14 +735,16 @@ public class PaperweightGetBlocks extends AbstractBukkitGetBlocks<ServerLevel, L
                             }
                         }
                     }
-                });
+                }));
             }
 
             // set tiles
             Map<BlockVector3, FaweCompoundTag> tiles = set.tiles();
             if (tiles != null && !tiles.isEmpty()) {
 
-                syncTasks.add(() -> {
+                // FAWE-Folia - run on the region owning this chunk (see note above); Level#getBlockEntity
+                // here dereferences getCurrentWorldData(), which is null on the global region thread
+                syncTasks.add(() -> RegionSync.dispatch(nmsWorld.getWorld(), bx, 0, bz, () -> {
                     for (final Map.Entry<BlockVector3, FaweCompoundTag> entry : tiles.entrySet()) {
                         final FaweCompoundTag nativeTag = entry.getValue();
                         final BlockVector3 blockHash = entry.getKey();
@@ -758,7 +768,7 @@ public class PaperweightGetBlocks extends AbstractBukkitGetBlocks<ServerLevel, L
                             }
                         }
                     }
-                });
+                }));
             }
 
             Runnable callback;
