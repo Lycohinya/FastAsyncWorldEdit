@@ -360,6 +360,15 @@ public final class PaperweightPlatformAdapter extends NMSAdapter {
 
     @SuppressWarnings("deprecation")
     public static void sendChunk(IntPair pair, ServerLevel nmsWorld, int chunkX, int chunkZ) {
+        //FAWE-Folia start - resolve recipients first. A chunk no player can see needs no holder
+        // lookup, no send-lock and no full-chunk packet serialisation - and that packet build is the
+        // dominant per-chunk cost, so gating on it here is what keeps a large edit far from players
+        // (or on a busy server) cheap. nearbyPlayers is now O(1) allocs in the common case.
+        List<ServerPlayer> recipients = nearbyPlayers(nmsWorld, chunkX, chunkZ);
+        if (recipients.isEmpty()) {
+            return;
+        }
+        //FAWE-Folia end
         ChunkHolder chunkHolder = getPlayerChunk(nmsWorld, chunkX, chunkZ);
         if (chunkHolder == null) {
             if (DEBUG_SEND) {
@@ -426,11 +435,13 @@ public final class PaperweightPlatformAdapter extends NMSAdapter {
                         null
                     );
                 }
-                List<ServerPlayer> recipients = nearbyPlayers(nmsWorld, chunkX, chunkZ);
                 if (DEBUG_SEND) {
                     LOGGER.warn("[FAWE-Folia] sendChunk {},{}: sending to {} player(s)", chunkX, chunkZ, recipients.size());
                 }
-                recipients.forEach(p -> p.connection.send(packet));
+                //FAWE-Folia - recipients resolved once, above; one packet, plain loop, no per-send lambda
+                for (ServerPlayer recipient : recipients) {
+                    recipient.connection.send(packet);
+                }
             } finally {
                 NMSAdapter.endChunkPacketSend(nmsWorld.getWorld().getName(), pair, lockHolder);
             }
@@ -444,13 +455,18 @@ public final class PaperweightPlatformAdapter extends NMSAdapter {
     }
 
     private static List<ServerPlayer> nearbyPlayers(ServerLevel serverLevel, int chunkX, int chunkZ) {
-        //FAWE-Folia start - ChunkMap#getPlayers(pos, false) reads the per-chunk tracking set, which is
-        // maintained on the region thread; read from a FAWE worker it can come back empty - most
-        // visibly right after a long /tp, while the player's tracking at the destination is still
-        // settling - so the repaint packet reaches nobody and the edit only appears after a relog.
-        // Union it with a scan of the server's own (copy-on-write, thread-safe) player list by chunk
-        // distance. Over-selecting is harmless: the client drops a chunk packet it has no slot for.
+        //FAWE-Folia start - ChunkMap#getPlayers(pos, false) is the per-chunk tracked-player set: exactly
+        // the players who hold this chunk client-side, which is exactly who the repaint is for. When it
+        // is non-empty it is complete - return a snapshot (the caller may iterate it later / off this
+        // thread). It only comes back empty for a chunk whose tracking has not settled yet, e.g. right
+        // after a long /tp into a far //paste; only then fall back to a bounded scan of the server
+        // player list. The previous code did that scan on every chunk of every edit - O(players) per
+        // chunk for no gain once tracking is up - and also sent useless packets to players who do not
+        // have the chunk.
         List<ServerPlayer> tracked = serverLevel.getChunkSource().chunkMap.getPlayers(new ChunkPos(chunkX, chunkZ), false);
+        if (tracked != null && !tracked.isEmpty()) {
+            return new ArrayList<>(tracked);
+        }
         int radius = MinecraftServer.getServer().getPlayerList().getViewDistance() + 1;
         List<ServerPlayer> out = null;
         for (ServerPlayer player : MinecraftServer.getServer().getPlayerList().getPlayers()) {
@@ -458,15 +474,14 @@ public final class PaperweightPlatformAdapter extends NMSAdapter {
                 continue;
             }
             BlockPos bp = player.blockPosition();
-            if (Math.abs((bp.getX() >> 4) - chunkX) <= radius && Math.abs((bp.getZ() >> 4) - chunkZ) <= radius
-                    && !tracked.contains(player)) {
+            if (Math.abs((bp.getX() >> 4) - chunkX) <= radius && Math.abs((bp.getZ() >> 4) - chunkZ) <= radius) {
                 if (out == null) {
-                    out = new ArrayList<>(tracked);
+                    out = new ArrayList<>();
                 }
                 out.add(player);
             }
         }
-        return out != null ? out : tracked;
+        return out != null ? out : List.of();
         //FAWE-Folia end
     }
 
