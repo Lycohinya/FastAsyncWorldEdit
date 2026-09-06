@@ -353,8 +353,26 @@ public final class PaperweightPlatformAdapter extends NMSAdapter {
         }
     }
 
-    @SuppressWarnings("deprecation")
+    //FAWE-Folia start - the whole chunk resend has to run on the region that owns this chunk.
+    // It is reached from FAWE queue- and relight-worker threads that own no region; there
+    // getPlayerChunk / getChunkAtIfLoadedImmediately return null for any chunk outside the region the
+    // command was issued from (a large or teleport-distant //paste), and every failure path below is a
+    // silent return - so the blocks are written but the client keeps its stale chunk until it reloads
+    // it (a relog). RegionSync.dispatch runs the body inline off Folia, leaving non-regionised
+    // behaviour exactly as upstream wrote it.
     public static void sendChunk(IntPair pair, ServerLevel nmsWorld, int chunkX, int chunkZ) {
+        RegionSync.dispatch(
+                nmsWorld.getWorld(),
+                chunkX << 4,
+                0,
+                chunkZ << 4,
+                () -> sendChunk0(pair, nmsWorld, chunkX, chunkZ)
+        );
+    }
+    //FAWE-Folia end
+
+    @SuppressWarnings("deprecation")
+    private static void sendChunk0(IntPair pair, ServerLevel nmsWorld, int chunkX, int chunkZ) {
         ChunkHolder chunkHolder = getPlayerChunk(nmsWorld, chunkX, chunkZ);
         if (chunkHolder == null) {
             return;

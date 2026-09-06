@@ -120,6 +120,17 @@ into `worldedit-core`, which has no Bukkit classes of its own.
 - **Dynamic chunk rendering hops threads.** `RenderListener`'s timer walks every player from
   the global region thread, so each `setViewDistance` is dispatched to its own player and
   applies a tick or so later than it would elsewhere.
+- **Chunk resends run on the owning region.** `PaperweightPlatformAdapter.sendChunk` - the one
+  point every edit and both relighters funnel the post-edit "repaint this chunk for nearby
+  players" packet through - is reached from FAWE queue and relight worker threads, none of
+  which own a region. Its holder / chunk lookups (`getPlayerChunk`,
+  `getChunkAtIfLoadedImmediately`) and the send-lock all silently return for a chunk outside
+  the region the command was issued from, so a large or teleport-distant `//paste` wrote the
+  blocks but never repainted the client - the pasted region stayed invisible until the client
+  reloaded those chunks (a relog). Near the command origin it only worked because those chunks
+  were already the caller's region. `sendChunk` now hands the whole body to
+  `RegionSync.dispatch` at the chunk's block position; off Folia that runs inline, exactly as
+  before.
 
 ## Adding Folia-aware code
 
