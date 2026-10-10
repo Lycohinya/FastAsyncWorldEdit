@@ -81,10 +81,17 @@ into `worldedit-core`, which has no Bukkit classes of its own.
 
 - `PaperweightFaweWorldNativeAccess` - block writes go to the region owning each chunk. This
   one is easy to miss: the writes sit behind `TaskManager#sync`, which runs *inline* on
-  Folia, so the unpatched path mutates the world straight from a FAWE worker thread.
+  Folia, so the unpatched path mutates the world straight from a FAWE worker thread. The
+  writes are grouped per chunk and each chunk is repainted from the same region task, after
+  its writes; sending the repaint separately raced the region and could leave the client on
+  the old blocks.
 
 - `PaperweightFaweAdapter` - feature, structure, and tree generation run on the target
-  block's region.
+  block's region. Folia moves Paper's block-capture state (`captureBlockStates`,
+  `captureTreeGeneration`, `capturedBlockStates`) off `ServerLevel` into the per-region
+  `RegionizedWorldData`; the adapters reach it through `FoliaBlockCapture` (reflection, as
+  the Paper dev bundle has no `getCurrentWorldData`). The direct field access threw
+  `NoSuchFieldError` on Lecithin for `//generate`, `//tree` and structure placement.
 - `PaperweightGetBlocks` - beacon block entity removal runs on the beacon's region; supplies
   the Bukkit world for the shared chunk routing above. `tile(x, y, z)` reads the chunk's
   committed `blockEntities` map directly instead of `LevelChunk#getBlockEntity(BlockPos)`,
@@ -148,11 +155,11 @@ into `worldedit-core`, which has no Bukkit classes of its own.
   `RegionSync.dispatch` at the chunk's block position, so they run on the owning region off the
   global drain and run inline off Folia. `Level#getBlockEntity` in the tile task dereferences
   `getCurrentWorldData()`, which is null on the global region thread, hence the wrap.
-- **Temporary diagnostic: `-Dfawe.folia.debugRelight` (default on).** `NMSRelighter` logs, per
-  relight flush, how many chunks were queued and how many entered the send loop, so an
-  under-sending far `//paste` can be told apart from a lost packet in `sendChunk`
-  (`-Dfawe.folia.debugSend`, also default on). Turn both off once the far-paste repaint is
-  confirmed end to end.
+- **Diagnostics, off by default: `-Dfawe.folia.debugRelight` / `-Dfawe.folia.debugSend`.**
+  `NMSRelighter` logs, per relight flush, the sky/block pass boundaries and how many chunks
+  entered the send loop; `sendChunk` logs each repaint's recipient count and every branch that
+  drops one. Both log at INFO and are meant for chasing a missing repaint; on a large paste
+  they produce thousands of lines.
 
 ## Adding Folia-aware code
 
@@ -166,14 +173,62 @@ into `worldedit-core`, which has no Bukkit classes of its own.
    `//FAWE start` convention, so the fork's delta stays greppable at merge time.
 5. Never reformat the upstream code around your change.
 
+## Supported versions
+
+| Server | Adapter | Paper dev bundle | Status |
+| --- | --- | --- | --- |
+| Lecithin 26.3-86 (`19371af`) | `v26_3` | `26.3.build.147-beta` (Lecithin's Paper base, pinned) | verified on a server |
+| Lecithin 26.2-73 (`bb85bdb`) | `v26_2` | `26.2.build.+` | verified on a server |
+| 26.1 | `v26_1` | `26.1.2.build.+` | compiled only |
+
+The loader tries the adapter whose package matches the running minor version first (`v26_3` on
+26.3) and falls back to the others if it fails to construct. `v26_3` refuses data versions up to
+26.2, and this fork makes `v26_2` refuse 26.3 and newer (upstream only warns), so a 26.3 server
+either runs `v26_3` or starts without an adapter - it never runs `v26_2` silently. Check the
+startup line `Using ...fawe.v26_3.PaperweightFaweAdapter as the Bukkit adapter`. When the deployed Lecithin moves to a newer Paper base, bump the 26.3 pin
+with it: a dev bundle newer than the server links NMS members the server does not have.
+
 ## What has and has not been checked
 
 Every Bukkit-module source touching server state has been read for main-thread assumptions,
 not just searched for one call shape - the dangerous ones turned out to mention no scheduler
 at all, being plain Bukkit calls on a thread that used to be the main one.
 
-None of it has run on a server. The build is green and the ownership reasoning is written
-down above, but no block has been placed on a regionised server, and Folia's own thread
-checks are a far better oracle than reading. Treat a first run on Canvas or Folia as the
-real test, and read the log for the two startup lines this fork adds: the relighter factory
-it chose, and the tick limiter warning if that setting is on.
+On top of that, two repeatable checks live in `contrib/folia-e2e/`:
+
+- `linkcheck/` resolves every NMS / Bukkit reference of the version adapters against a server
+  jar and its libraries, without running it. Against Lecithin 26.3 (`v26_3`) and 26.2 (`v26_2`)
+  the only unresolved references are the Paper-only `ServerLevel` capture fields on the
+  non-Folia branch, which is never executed on Folia.
+- `fawe-e2e.js` drives mineflayer bots against a disposable server and checks every edit twice:
+  what the client was repainted with, and what the server holds after a relog (a mismatch is
+  reported as a ghost block). Cases: `//set`, `//replace`, `//undo`, `//redo`, `//copy` /
+  `//paste`, schematic save / load / paste with a chest, a sign and an armor stand, a sphere
+  brush on a chunk corner, a paste into a cold region 4000 blocks away, a 128x32x128 set and
+  undo, a strip pasted across many chunks 2000 blocks away, two players editing at once,
+  `//wand`, `//feature` / `//structure`, a disk clipboard restored on rejoin, and the
+  world-native-access path. It ends by scanning the server log for watchdog, thread-check and
+  region-ownership lines and for FAWE exceptions.
+
+Both pass on Lecithin 26.3-86 and Lecithin 26.2-73 with the same jar (Windows host, JDK 25,
+fresh worlds, ViaVersion 5.12 for the bots). Not covered: real clients (the bots have no
+renderer, so lighting is only checked as "no stall"), production-sized worlds and player
+counts, Canvas or upstream Folia, and the 26.1 adapter at runtime.
+
+## Known limitations
+
+- **Lighting at the seams of a far or large paste** may be briefly wrong; the block-light pass is
+  budgeted (`fawe.folia.blockLightBudgetMs`) and the next natural relight fixes it.
+- **A player quitting cancels their queued work** (upstream behaviour). If they quit right after
+  an edit, the block-light pass of that edit is cancelled and logged as
+  `FaweException: Manual cancellation`; the blocks are already written and repainted.
+- **No history for bulk edits with `fast-placement: false`** (upstream, any platform): in that
+  mode `//set` / `//replace` write through the world directly and bypass `HistoryExtent`, so
+  `//undo` has nothing to undo. Ops, API users and the default config use the queue path, which
+  records history. Keep `limits.*.fast-placement: true`.
+- **`generateTree` / `//feature` / `//structure` spilling into a neighbouring region** run on the
+  target block's region only; generation that reaches far past it is subject to Folia's own
+  cross-region checks.
+- **Native-access flushes from a region thread** that already owns some chunks run those chunks'
+  writes inline; a repaint for a chunk whose earlier writes are still queued elsewhere is queued
+  behind them, so ordering holds per chunk.

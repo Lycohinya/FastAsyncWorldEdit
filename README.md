@@ -1,12 +1,12 @@
 # lycohinya-fawe
 
-**FastAsyncWorldEdit，重新編到 Lycohinya 的生電核心上。** 測試 / 正式服跑的是 Lecithin(Folia 系:Lophine → 修復 Paper 中間層 API 的分支),上游 FAWE 與社群的幾個 Folia 分支要嘛在 26.2 build 不起來,要嘛能 build 但大範圍 / 超遠距離的 `//copy`+`//paste`、筆刷、`//undo` 會幽靈方塊、卡住、甚至觸發 Folia watchdog 崩潰。這個分支把「在區域化伺服器上真的能用」補完。
+**FastAsyncWorldEdit，重新編到 Lycohinya 的生電核心上。** 測試 / 正式服跑的是 Lecithin(Folia 系:Lophine → 修復 Paper 中間層 API 的分支),上游 FAWE 與社群的幾個 Folia 分支要嘛在 26.2 / 26.3 build 不起來,要嘛能 build 但大範圍 / 超遠距離的 `//copy`+`//paste`、筆刷、`//undo` 會幽靈方塊、卡住、甚至觸發 Folia watchdog 崩潰。這個分支把「在區域化伺服器上真的能用」補完。
 
-> **不是獨立插件。** 是 [FastAsyncWorldEdit](https://github.com/IntellectualSites/FastAsyncWorldEdit) 的 fork,Folia 排程骨架來自 [ssquadteam/FAWE-Folia](https://github.com/ssquadteam/FAWE-Folia)。這裡只維護「Folia / Paper 26.2」這一段 delta;指令、設定、限制系統等一切照上游,上游文件仍然適用。
+> **不是獨立插件。** 是 [FastAsyncWorldEdit](https://github.com/IntellectualSites/FastAsyncWorldEdit) 的 fork,Folia 排程骨架來自 [ssquadteam/FAWE-Folia](https://github.com/ssquadteam/FAWE-Folia)。這裡只維護「Folia / Lecithin 26.x」這一段 delta;指令、設定、限制系統等一切照上游,上游文件仍然適用。
 
 ## 為什麼有這個分支
 
-Lecithin 沒有單一主執行緒,區塊資料的存取被 Moonrise 綁在擁有該區域的執行緒上(`ServerLevel#getCurrentWorldData()` 在別的執行緒回 `null`)。上游 FAWE 假設有主執行緒;上游的 `feature/folia*` 分支與社群 fork 各自補了一部分,但在 26.2 + Lecithin 上仍然會:
+Lecithin 沒有單一主執行緒,區塊資料的存取被 Moonrise 綁在擁有該區域的執行緒上(`ServerLevel#getCurrentWorldData()` 在別的執行緒回 `null`)。上游 FAWE 假設有主執行緒;上游的 `feature/folia*` 分支與社群 fork 各自補了一部分,但在 26.2 / 26.3 + Lecithin 上仍然會:
 
 - `//copy` 一塊地、`/tp` 到很遠、`//paste` → 方塊寫進去了(重登看得到)但客戶端一直是舊區塊,得重登才渲染;
 - 大範圍 `//paste` 直接卡住,relight 永遠跑不完;
@@ -34,9 +34,10 @@ Lecithin 沒有單一主執行緒,區塊資料的存取被 Moonrise 綁在擁有
 
 | | |
 |---|---|
-| 伺服器 | **Paper 26.2 / Lecithin**(或其它 Folia 系;非區域化的 Paper/Spigot 也能跑,走上游路徑) |
+| 伺服器 | **Lecithin 26.3**(26.3-86,Paper build 147 基底);**Lecithin 26.2** 仍相容(26.2-73)。其它 Folia 系或非區域化的 Paper 也能跑,後者走上游路徑 |
 | Java | **25** |
-| 版本適配器 | 只保留 **26.1 / 26.2**(`d2b889513`);舊版 adapter 原始碼還在,但不編進 jar |
+| 版本適配器 | **26.1 / 26.2 / 26.3**;依伺服器版本自動選擇(26.3 伺服器只會選 `v26_3`)。舊版 1.21.x adapter 原始碼還在,但不編進 jar |
+| 上游基底 | FAWE **2.16.1**(含 26.3 支援 #3661) |
 
 ## 安裝
 
@@ -49,8 +50,8 @@ Folia 專屬的開關全部是 JVM `-D` 參數(預設值即可,只有排障時�
 | `fawe.folia.blockLightBudgetMs` | `3000` | 區塊光照 pass 的牆鐘預算;`0` = 不限制 |
 | `fawe.folia.chunkLoadTimeoutSeconds` | `15` | FAWE worker 等單一區塊載入的上限 |
 | `fawe.folia.regionSyncTimeoutSeconds` | `20` | `RegionSync` 區域跳轉等待上限 |
-| `fawe.folia.debugSend` | `true` | 記錄每次區塊重繪的收件者數 / 略過原因(排完 root cause 後關掉) |
-| `fawe.folia.debugRelight` | `true` | 記錄 relight 每次 flush 的區塊數與 sky/block pass 邊界(同上) |
+| `fawe.folia.debugSend` | `false` | 開啟後以 INFO 記錄每次區塊重繪的收件者數 / 略過原因(排障用,大貼上會很吵) |
+| `fawe.folia.debugRelight` | `false` | 開啟後以 INFO 記錄 relight 每次 flush 的區塊數與 sky/block pass 邊界(同上) |
 
 ## Folia 行為差異
 
@@ -68,6 +69,10 @@ Folia 專屬的開關全部是 JVM `-D` 參數(預設值即可,只有排障時�
 ```
 
 需要 JDK 25(gradle toolchain)。`./gradlew build` 會連 spigot 版(`-Bukkit-`,本分支不用)一起編。
+
+**dev bundle 釘版:** `adapter-26.3` 釘在 Lecithin 26.3 的 Paper 基底(`26.3.build.147-beta`)。浮動的 `26.3.build.+` 會抓到較新的 Paper,NMS 跟執行中的 Lecithin 不一致,開機就在方塊表 `NoSuchMethodError`。換 Lecithin 版本時一起改這個 pin,並用 `contrib/folia-e2e/linkcheck` 對新的伺服器 jar 跑一次連結檢查。
+
+**實機驗證:** `contrib/folia-e2e/` 有 mineflayer 端對端測試(`//set`、`//undo`、schematic、筆刷、遠距 / 跨區域貼上、併發、log 檢查)與 adapter NMS 連結檢查工具,用法見各自 README。
 
 ## 上游與 credit
 
