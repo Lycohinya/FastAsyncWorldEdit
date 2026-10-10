@@ -23,6 +23,7 @@ import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.redstone.ExperimentalRedstoneUtils;
 import net.minecraft.world.level.storage.ValueInput;
+import net.minecraft.server.level.ServerLevel;
 import org.bukkit.craftbukkit.CraftWorld;
 import org.bukkit.craftbukkit.block.data.CraftBlockData;
 import org.bukkit.event.block.BlockPhysicsEvent;
@@ -35,6 +36,10 @@ import java.util.HashSet;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 
 import static com.sk89q.worldedit.bukkit.adapter.impl.fawe.v26_2.PaperweightPlatformAdapter.createInput;
 
@@ -265,18 +270,7 @@ public class PaperweightFaweWorldNativeAccess implements WorldNativeAccess<Level
         //FAWE-Folia start - each block write belongs to the region owning its chunk, and TaskManager#sync
         // runs inline on a regionised server, so the unpatched path would mutate the world off-region
         if (FaweScheduler.isFolia()) {
-            changes.forEach(cc -> RegionSync.dispatch(
-                    getLevel().getWorld(),
-                    cc.blockPos.getX(),
-                    cc.blockPos.getY(),
-                    cc.blockPos.getZ(),
-                    () -> cc.levelChunk.setBlockState(cc.blockPos, cc.blockState, sideEffectSet.shouldApply(SideEffect.UPDATE) ? 0 : 512)
-            ));
-            if (sendChunks) {
-                for (IntPair chunk : toSend) {
-                    PaperweightPlatformAdapter.sendChunk(chunk, getLevel().getWorld().getHandle(), chunk.x(), chunk.z());
-                }
-            }
+            flushOnOwningRegions(changes, toSend);
             return;
         }
         //FAWE-Folia end
@@ -298,16 +292,7 @@ public class PaperweightFaweWorldNativeAccess implements WorldNativeAccess<Level
         };
         //FAWE-Folia start - as above, route each write to the region that owns it
         if (FaweScheduler.isFolia()) {
-            cachedChanges.forEach(cc -> RegionSync.dispatch(
-                    getLevel().getWorld(),
-                    cc.blockPos.getX(),
-                    cc.blockPos.getY(),
-                    cc.blockPos.getZ(),
-                    () -> cc.levelChunk.setBlockState(cc.blockPos, cc.blockState, sideEffectSet.shouldApply(SideEffect.UPDATE) ? 0 : 512)
-            ));
-            for (IntPair chunk : cachedChunksToSend) {
-                PaperweightPlatformAdapter.sendChunk(chunk, getLevel().getWorld().getHandle(), chunk.x(), chunk.z());
-            }
+            flushOnOwningRegions(Set.copyOf(cachedChanges), Set.copyOf(cachedChunksToSend));
         } else if (Fawe.isMainThread()) {
             runnableVal.run();
         } else {
@@ -317,6 +302,40 @@ public class PaperweightFaweWorldNativeAccess implements WorldNativeAccess<Level
         cachedChanges.clear();
         cachedChunksToSend.clear();
     }
+
+    //FAWE-Folia start - one task per chunk, on the region owning it: apply that chunk's writes, then repaint
+    // it from the same task. Dispatching every block on its own and sending the repaint straight away raced
+    // the region - the packet could be built before the writes landed, leaving the client on the old blocks
+    // (ghost blocks until something else resent the chunk). Batching per chunk is also one hop per chunk
+    // instead of one per block.
+    private void flushOnOwningRegions(Set<CachedChange> changes, Set<IntPair> toSend) {
+        final Level level = getLevel();
+        final ServerLevel serverLevel = level.getWorld().getHandle();
+        final int flags = sideEffectSet.shouldApply(SideEffect.UPDATE) ? 0 : 512;
+        final Map<IntPair, List<CachedChange>> byChunk = new HashMap<>();
+        for (CachedChange cc : changes) {
+            byChunk.computeIfAbsent(new IntPair(cc.levelChunk.locX, cc.levelChunk.locZ), k -> new ArrayList<>()).add(cc);
+        }
+        for (Map.Entry<IntPair, List<CachedChange>> entry : byChunk.entrySet()) {
+            final IntPair chunk = entry.getKey();
+            final List<CachedChange> chunkChanges = entry.getValue();
+            final boolean send = toSend.contains(chunk);
+            RegionSync.dispatch(level.getWorld(), chunk.x() << 4, 0, chunk.z() << 4, () -> {
+                for (CachedChange cc : chunkChanges) {
+                    cc.levelChunk.setBlockState(cc.blockPos, cc.blockState, flags);
+                }
+                if (send) {
+                    PaperweightPlatformAdapter.sendChunk(chunk, serverLevel, chunk.x(), chunk.z());
+                }
+            });
+        }
+        for (IntPair chunk : toSend) {
+            if (!byChunk.containsKey(chunk)) {
+                PaperweightPlatformAdapter.sendChunk(chunk, serverLevel, chunk.x(), chunk.z());
+            }
+        }
+    }
+    //FAWE-Folia end
 
     private record CachedChange(
             LevelChunk levelChunk,
