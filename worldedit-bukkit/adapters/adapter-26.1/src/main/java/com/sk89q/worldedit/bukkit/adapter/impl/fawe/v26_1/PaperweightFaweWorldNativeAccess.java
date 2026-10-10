@@ -313,17 +313,23 @@ public class PaperweightFaweWorldNativeAccess implements WorldNativeAccess<Level
         final Level level = getLevel();
         final ServerLevel serverLevel = level.getWorld().getHandle();
         final int flags = sideEffectSet.shouldApply(SideEffect.UPDATE) ? 0 : 512;
+        // keep positions and states only: the task may run a tick or more later, by which time the LevelChunk
+        // captured at write time can have been unloaded and replaced; writing to that detached instance would
+        // lose the edit (and pin the old chunk in memory while queued)
         final Map<IntPair, List<CachedChange>> byChunk = new HashMap<>();
         for (CachedChange cc : changes) {
-            byChunk.computeIfAbsent(new IntPair(cc.levelChunk.locX, cc.levelChunk.locZ), k -> new ArrayList<>()).add(cc);
+            byChunk.computeIfAbsent(new IntPair(cc.levelChunk.locX, cc.levelChunk.locZ), k -> new ArrayList<>())
+                    .add(new CachedChange(null, cc.blockPos, cc.blockState));
         }
         for (Map.Entry<IntPair, List<CachedChange>> entry : byChunk.entrySet()) {
             final IntPair chunk = entry.getKey();
             final List<CachedChange> chunkChanges = entry.getValue();
             final boolean send = toSend.contains(chunk);
             RegionSync.dispatch(level.getWorld(), chunk.x() << 4, 0, chunk.z() << 4, () -> {
+                // on the owning region: the live chunk, loading it here if it went away meanwhile
+                final LevelChunk live = serverLevel.getChunk(chunk.x(), chunk.z());
                 for (CachedChange cc : chunkChanges) {
-                    cc.levelChunk.setBlockState(cc.blockPos, cc.blockState, flags);
+                    live.setBlockState(cc.blockPos, cc.blockState, flags);
                 }
                 if (send) {
                     PaperweightPlatformAdapter.sendChunk(chunk, serverLevel, chunk.x(), chunk.z());
