@@ -354,9 +354,9 @@ public final class PaperweightPlatformAdapter extends NMSAdapter {
         }
     }
 
-    //FAWE-Folia - temporary: log every branch that silently drops a chunk repaint, so a failing
-    // far-teleport //paste can be diagnosed from the server log. Remove once root-caused.
-    private static final boolean DEBUG_SEND = Boolean.parseBoolean(System.getProperty("fawe.folia.debugSend", "true"));
+    //FAWE-Folia - diagnostic, off by default: -Dfawe.folia.debugSend=true logs (at INFO) every chunk
+    // repaint's recipient count and every branch that silently drops one.
+    private static final boolean DEBUG_SEND = Boolean.parseBoolean(System.getProperty("fawe.folia.debugSend", "false"));
 
     @SuppressWarnings("deprecation")
     public static void sendChunk(IntPair pair, ServerLevel nmsWorld, int chunkX, int chunkZ) {
@@ -372,7 +372,7 @@ public final class PaperweightPlatformAdapter extends NMSAdapter {
         ChunkHolder chunkHolder = getPlayerChunk(nmsWorld, chunkX, chunkZ);
         if (chunkHolder == null) {
             if (DEBUG_SEND) {
-                LOGGER.warn("[FAWE-Folia] sendChunk {},{} skipped: no ChunkHolder", chunkX, chunkZ);
+                LOGGER.info("[FAWE-Folia] sendChunk {},{} skipped: no ChunkHolder", chunkX, chunkZ);
             }
             return;
         }
@@ -395,7 +395,7 @@ public final class PaperweightPlatformAdapter extends NMSAdapter {
         }
         if (levelChunk == null) {
             if (DEBUG_SEND) {
-                LOGGER.warn("[FAWE-Folia] sendChunk {},{} skipped: holder present but chunk not resident", chunkX, chunkZ);
+                LOGGER.info("[FAWE-Folia] sendChunk {},{} skipped: holder present but chunk not resident", chunkX, chunkZ);
             }
             return;
         }
@@ -403,7 +403,7 @@ public final class PaperweightPlatformAdapter extends NMSAdapter {
         NMSAdapter.beginChunkPacketSend(nmsWorld.getWorld().getName(), pair, lockHolder);
         if (lockHolder.chunkLock == null) {
             if (DEBUG_SEND) {
-                LOGGER.warn("[FAWE-Folia] sendChunk {},{} skipped: send-lock busy", chunkX, chunkZ);
+                LOGGER.info("[FAWE-Folia] sendChunk {},{} skipped: send-lock busy", chunkX, chunkZ);
             }
             return;
         }
@@ -436,7 +436,7 @@ public final class PaperweightPlatformAdapter extends NMSAdapter {
                     );
                 }
                 if (DEBUG_SEND) {
-                    LOGGER.warn("[FAWE-Folia] sendChunk {},{}: sending to {} player(s)", chunkX, chunkZ, recipients.size());
+                    LOGGER.info("[FAWE-Folia] sendChunk {},{}: sending to {} player(s)", chunkX, chunkZ, recipients.size());
                 }
                 //FAWE-Folia - recipients resolved once, above; one packet, plain loop, no per-send lambda
                 for (ServerPlayer recipient : recipients) {

@@ -236,7 +236,7 @@ public class NMSRelighter implements Relighter {
                 //FAWE-Folia - out of time; the client already has the blocks + sky light, block light
                 // on what is left settles on the next natural relight
                 if (DEBUG_RELIGHT) {
-                    LOGGER.warn("[FAWE-Folia] relighter block pass hit its {}ms budget; {} chunk(s) not block-lit",
+                    LOGGER.info("[FAWE-Folia] relighter block pass hit its {}ms budget; {} chunk(s) not block-lit",
                             BLOCK_LIGHT_BUDGET_MS, size + 1);
                 }
                 return;
@@ -877,12 +877,12 @@ public class NMSRelighter implements Relighter {
     public void fixLightingSafe(boolean sky) {
         if (isEmpty()) {
             if (DEBUG_RELIGHT) {
-                LOGGER.warn("[FAWE-Folia] relighter fixLightingSafe(sky={}) - nothing queued (isEmpty)", sky);
+                LOGGER.info("[FAWE-Folia] relighter fixLightingSafe(sky={}) - nothing queued (isEmpty)", sky);
             }
             return;
         }
         if (DEBUG_RELIGHT) {
-            LOGGER.warn("[FAWE-Folia] relighter fixLightingSafe(sky={}) - queued sky={} send={}", sky,
+            LOGGER.info("[FAWE-Folia] relighter fixLightingSafe(sky={}) - queued sky={} send={}", sky,
                     skyToRelight.size() + extendSkyToRelight.size(), chunksToSend.size());
         }
         //FAWE-Folia start - a light pass reads chunks around the edit through the queue GET; on a
@@ -917,13 +917,13 @@ public class NMSRelighter implements Relighter {
         // the next natural relight.
         if (Fawe.isFoliaServer()) {
             if (DEBUG_RELIGHT) {
-                LOGGER.warn("[FAWE-Folia] relighter fixLightingSafe(sky={}) - sky pass done, repainting {} chunk(s)"
+                LOGGER.info("[FAWE-Folia] relighter fixLightingSafe(sky={}) - sky pass done, repainting {} chunk(s)"
                         + " before the block pass", sky, chunksToSend.size());
             }
             sendChunks();
         }
         if (DEBUG_RELIGHT) {
-            LOGGER.warn("[FAWE-Folia] relighter fixLightingSafe(sky={}) - starting block pass", sky);
+            LOGGER.info("[FAWE-Folia] relighter fixLightingSafe(sky={}) - starting block pass", sky);
         }
         try {
             if (Fawe.isFoliaServer() && BLOCK_LIGHT_BUDGET_MS > 0) {
@@ -936,7 +936,7 @@ public class NMSRelighter implements Relighter {
             blockLightDeadline = Long.MAX_VALUE;
         }
         if (DEBUG_RELIGHT) {
-            LOGGER.warn("[FAWE-Folia] relighter fixLightingSafe(sky={}) - block pass done, sending {} chunk(s)", sky,
+            LOGGER.info("[FAWE-Folia] relighter fixLightingSafe(sky={}) - block pass done, sending {} chunk(s)", sky,
                     chunksToSend.size());
         }
         sendChunks();
@@ -991,10 +991,9 @@ public class NMSRelighter implements Relighter {
         close();
     }
 
-    //FAWE-Folia - temporary: the post-edit chunk repaint on a regionised server has been under-sending
-    // for a //paste that lands outside the command's origin region. This says, per relight flush, how
-    // many chunks entered the send loop and which. Toggle with -Dfawe.folia.debugRelight=false.
-    private static final boolean DEBUG_RELIGHT = Boolean.parseBoolean(System.getProperty("fawe.folia.debugRelight", "true"));
+    //FAWE-Folia - diagnostic, off by default: -Dfawe.folia.debugRelight=true logs (at INFO), per relight
+    // flush, the sky/block pass boundaries and how many chunks entered the send loop and which.
+    private static final boolean DEBUG_RELIGHT = Boolean.parseBoolean(System.getProperty("fawe.folia.debugRelight", "false"));
 
     public synchronized void sendChunks() {
         RunnableVal<Object> runnable = new RunnableVal<>() {
