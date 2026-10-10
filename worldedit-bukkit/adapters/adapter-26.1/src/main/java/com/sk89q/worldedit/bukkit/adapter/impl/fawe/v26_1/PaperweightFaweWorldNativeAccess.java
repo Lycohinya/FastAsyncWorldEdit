@@ -336,9 +336,12 @@ public class PaperweightFaweWorldNativeAccess implements WorldNativeAccess<Level
                 }
             });
         }
+        // a chunk to repaint whose writes all went out in an earlier batch: those writes may still be queued on
+        // its region, so the repaint goes through the same region queue (FIFO) instead of being sent from here
         for (IntPair chunk : toSend) {
             if (!byChunk.containsKey(chunk)) {
-                PaperweightPlatformAdapter.sendChunk(chunk, serverLevel, chunk.x(), chunk.z());
+                RegionSync.dispatch(level.getWorld(), chunk.x() << 4, 0, chunk.z() << 4,
+                        () -> PaperweightPlatformAdapter.sendChunk(chunk, serverLevel, chunk.x(), chunk.z()));
             }
         }
     }
