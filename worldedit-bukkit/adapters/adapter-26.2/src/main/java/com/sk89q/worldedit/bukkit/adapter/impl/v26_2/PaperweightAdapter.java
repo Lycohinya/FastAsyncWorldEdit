@@ -235,6 +235,12 @@ public final class PaperweightAdapter implements BukkitImplAdapter<Tag> {
             if (dataVersion <= Constants.DATA_VERSION_MC_26_1_2) {
                 throw new RuntimeException("Force prevent this loading on <=26.1.2");
             }
+            //FAWE-Folia start - this jar ships the 26.3 adapter. If it failed to load on 26.3, falling back to this
+            // one would only trade a clear startup failure for NMS link errors in the middle of an edit.
+            if (dataVersion >= Constants.DATA_VERSION_MC_26_3) {
+                throw new RuntimeException("Force prevent this loading on >=26.3; the 26.3 adapter covers it");
+            }
+            //FAWE-Folia end
             logger.warning(WRONG_VERSION);
         }
 
