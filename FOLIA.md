@@ -63,6 +63,21 @@ into `worldedit-core`, which has no Bukkit classes of its own.
 - `PlatformManager` - tool actions stay on the region thread that fired the interaction event
   rather than being pushed onto an async task.
 
+**Fork fixes that are not Folia specific** (found while testing on Windows / Lecithin, also marked
+`//FAWE-Folia`)
+
+- `HistoryExtent` - bulk `setBlocks` / `replaceBlocks` go through its own `setBlock`. They used to
+  be handed straight to the wrapped extent, so with a limit of `fast-placement: false` (the
+  world-native-access path) `//set` and `//replace` recorded no history and `//undo` did nothing.
+- `DiskOptimizedClipboard` - the NBT footer read on load is unmapped afterwards; on Windows the
+  leftover mapping made the next `//copy` after a rejoin fail with "user-mapped section open".
+- `BaseEntity` - reads the entity type from `id` as well as `Id`, so a restored disk clipboard
+  with entities no longer throws.
+- `UpdateNotification` - the upstream update check is skipped; it would recommend replacing this
+  build with an upstream release that lacks the Folia changes.
+- `BukkitCommandInspector` - help topics fall back to the JVM locale when WorldEdit failed to
+  enable, instead of crashing the server's tick.
+
 **Platform (`worldedit-bukkit`)**
 
 - `WorldEditPlugin` - initialises the scheduler before FAWE starts, cancels through it on
@@ -222,10 +237,6 @@ counts, Canvas or upstream Folia, and the 26.1 adapter at runtime.
 - **A player quitting cancels their queued work** (upstream behaviour). If they quit right after
   an edit, the block-light pass of that edit is cancelled and logged as
   `FaweException: Manual cancellation`; the blocks are already written and repainted.
-- **No history for bulk edits with `fast-placement: false`** (upstream, any platform): in that
-  mode `//set` / `//replace` write through the world directly and bypass `HistoryExtent`, so
-  `//undo` has nothing to undo. Ops, API users and the default config use the queue path, which
-  records history. Keep `limits.*.fast-placement: true`.
 - **`generateTree` / `//feature` / `//structure` spilling into a neighbouring region** run on the
   target block's region only; generation that reaches far past it is subject to Folia's own
   cross-region checks.

@@ -64,8 +64,7 @@ Run all cases in one go for the first time: `undo_redo` relies on the state left
 12. `clipboard_relog`: `//copy -e` of a chest + armor stand, relog (the disk clipboard is restored on join), then `//copy` again
     must succeed. On Windows this used to fail with "user-mapped section open".
 13. `wna_path` (opt-in, `FAWE_E2E_WNA=1`): a non-op bot `FaweCharlie` does a 1536-block `//set` through the world-native-access
-    path (no chunk queue), checks the client repaint without relog, then clears it with `//set air` (client + relog).
-    `//undo` is only reported: upstream FAWE records no history for bulk edits in this mode.
+    path (no chunk queue), checks the client repaint without relog, then `//undo` (client + relog).
 14. `log_check`: scans the new part of the server log. Fails on any watchdog / thread-check / region-ownership / "has not responded" /
     "region hop timed out" line, or any ERROR/exception block that mentions fastasyncworldedit, sk89q or ssquadteam. Prints up to 20 matching lines.
 

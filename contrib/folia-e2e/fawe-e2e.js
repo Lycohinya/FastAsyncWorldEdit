@@ -659,12 +659,9 @@ async function case14 (t) {
     t.reply('//set gold_block (native access path)', await editBox(P3, box, '//set gold_block'))
     // repaint check without a relog first (the undo below needs this login's history), then server truth
     await verify(t, P3, 'native access set (client repaint)', mkItems(box, 40, () => 'gold_block', 141), { clientWaitMs: 15000, relog: false })
-    // upstream FAWE does not record history for bulk //set in this mode (HistoryExtent has no setBlocks override),
-    // so //undo is informational here; clear the area with a second native-access edit instead
-    const u = await P3.cmd('//undo', UNDO_RE, 20000)
-    t.info(`//undo in native-access mode: ${u.ok ? u.line : u.err} (upstream records no history for bulk sets here)`)
-    t.reply('//set air (native access path)', await editBox(P3, box, '//set air'))
-    await verify(t, P3, 'native access clear', mkItems(box, 40, () => 'air', 142), { clientWaitMs: 15000 })
+    // bulk edits in this mode used to bypass HistoryExtent, leaving nothing to undo
+    t.reply('//undo (native access path)', await P3.cmd('//undo', UNDO_RE, 60000))
+    await verify(t, P3, 'native access undo', mkItems(box, 40, () => 'air', 142), { clientWaitMs: 15000 })
   } finally { await P3.quit() }
 }
 
