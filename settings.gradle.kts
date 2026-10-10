@@ -69,7 +69,7 @@ include("worldedit-libs")
 // step runs the pinned codebook-cli 1.0.14, whose bundled ASM cannot read the
 // Java 25 toolchain's class files ("Unsupported class file major version 69").
 // The 26.x adapters use the mache/runCodebook path and are unaffected.
-listOf("26.1", "26.2").forEach {
+listOf("26.1", "26.2", "26.3").forEach {
     include("worldedit-bukkit:adapters:adapter-$it")
 }
 

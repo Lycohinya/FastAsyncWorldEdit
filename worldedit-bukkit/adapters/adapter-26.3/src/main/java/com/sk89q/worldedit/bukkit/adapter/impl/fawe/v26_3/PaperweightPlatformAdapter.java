@@ -10,8 +10,9 @@ import com.fastasyncworldedit.core.Fawe;
 import com.fastasyncworldedit.core.FaweCache;
 import com.fastasyncworldedit.core.math.BitArrayUnstretched;
 import com.fastasyncworldedit.core.math.IntPair;
+import com.github.ssquadteam.fawe.scheduler.FaweScheduler;
+import com.github.ssquadteam.fawe.scheduler.RegionSync;
 import com.fastasyncworldedit.core.util.MathMan;
-import com.fastasyncworldedit.core.util.TaskManager;
 import com.mojang.serialization.DataResult;
 import com.sk89q.worldedit.bukkit.WorldEditPlugin;
 import com.sk89q.worldedit.bukkit.adapter.BukkitImplAdapter;
@@ -290,7 +291,15 @@ public final class PaperweightPlatformAdapter extends NMSAdapter {
                 );
             }
         }
-        return CompletableFuture.supplyAsync(() -> TaskManager.taskManager().sync(() -> serverLevel.getChunk(chunkX, chunkZ)));
+        //FAWE-Folia start - loading a chunk belongs to the region that owns it
+        return CompletableFuture.supplyAsync(() -> RegionSync.supply(
+                serverLevel.getWorld(),
+                chunkX << 4,
+                0,
+                chunkZ << 4,
+                () -> serverLevel.getChunk(chunkX, chunkZ)
+        ));
+        //FAWE-Folia end
     }
 
     private static LevelChunk toLevelChunk(Chunk chunk) {
@@ -328,9 +337,12 @@ public final class PaperweightPlatformAdapter extends NMSAdapter {
 
     private static void addTicket(ServerLevel serverLevel, int chunkX, int chunkZ) {
         // Ensure chunk is definitely loaded before applying a ticket
-        io.papermc.paper.util.MCUtil.MAIN_EXECUTOR.execute(() -> serverLevel
+        //FAWE-Folia start - ticket bookkeeping belongs to the region owning the chunk
+        RegionSync.dispatch(serverLevel.getWorld(), chunkX << 4, 0, chunkZ << 4,
+                io.papermc.paper.util.MCUtil.MAIN_EXECUTOR, () -> serverLevel
                 .getChunkSource()
                 .addTicketWithRadius(ChunkHolderManager.UNLOAD_COOLDOWN, new ChunkPos(chunkX, chunkZ), 0));
+        //FAWE-Folia end
     }
 
     public static ChunkHolder getPlayerChunk(ServerLevel nmsWorld, final int chunkX, final int chunkZ) {
@@ -342,34 +354,73 @@ public final class PaperweightPlatformAdapter extends NMSAdapter {
         }
     }
 
+    //FAWE-Folia - temporary: log every branch that silently drops a chunk repaint, so a failing
+    // far-teleport //paste can be diagnosed from the server log. Remove once root-caused.
+    private static final boolean DEBUG_SEND = Boolean.parseBoolean(System.getProperty("fawe.folia.debugSend", "true"));
+
     @SuppressWarnings("deprecation")
     public static void sendChunk(IntPair pair, ServerLevel nmsWorld, int chunkX, int chunkZ) {
+        //FAWE-Folia start - resolve recipients first. A chunk no player can see needs no holder
+        // lookup, no send-lock and no full-chunk packet serialisation - and that packet build is the
+        // dominant per-chunk cost, so gating on it here is what keeps a large edit far from players
+        // (or on a busy server) cheap. nearbyPlayers is now O(1) allocs in the common case.
+        List<ServerPlayer> recipients = nearbyPlayers(nmsWorld, chunkX, chunkZ);
+        if (recipients.isEmpty()) {
+            return;
+        }
+        //FAWE-Folia end
         ChunkHolder chunkHolder = getPlayerChunk(nmsWorld, chunkX, chunkZ);
         if (chunkHolder == null) {
+            if (DEBUG_SEND) {
+                LOGGER.warn("[FAWE-Folia] sendChunk {},{} skipped: no ChunkHolder", chunkX, chunkZ);
+            }
             return;
         }
         LevelChunk levelChunk;
         if (PaperSupport.isPaper()) {
             // getChunkAtIfLoadedImmediately is paper only
             levelChunk = nmsWorld.getChunkSource().getChunkAtIfLoadedImmediately(chunkX, chunkZ);
+            //FAWE-Folia start - a chunk still streaming in at a far teleport target is not in the
+            // "loaded immediately" fast path yet even though FAWE holds a ticket on it; take it from
+            // the holder so the repaint is not silently skipped for exactly those chunks
+            if (levelChunk == null) {
+                levelChunk = chunkHolder.getTickingChunkFuture().getNow(ChunkHolder.UNLOADED_LEVEL_CHUNK).orElse(null);
+                if (levelChunk == null) {
+                    levelChunk = nmsWorld.getChunkSource().getChunkAtIfCachedImmediately(chunkX, chunkZ);
+                }
+            }
+            //FAWE-Folia end
         } else {
             levelChunk = chunkHolder.getTickingChunkFuture().getNow(ChunkHolder.UNLOADED_LEVEL_CHUNK).orElse(null);
         }
         if (levelChunk == null) {
+            if (DEBUG_SEND) {
+                LOGGER.warn("[FAWE-Folia] sendChunk {},{} skipped: holder present but chunk not resident", chunkX, chunkZ);
+            }
             return;
         }
         StampLockHolder lockHolder = new StampLockHolder();
         NMSAdapter.beginChunkPacketSend(nmsWorld.getWorld().getName(), pair, lockHolder);
         if (lockHolder.chunkLock == null) {
+            if (DEBUG_SEND) {
+                LOGGER.warn("[FAWE-Folia] sendChunk {},{} skipped: send-lock busy", chunkX, chunkZ);
+            }
             return;
         }
-        MinecraftServer.getServer().execute(() -> {
+        //FAWE-Folia start - build and send the chunk packet inline on the calling (FAWE queue /
+        // relight) thread. Netty sends are thread-safe and every read above is a concurrent one,
+        // so this needs no owning-region thread. Handing it to that region's scheduler instead
+        // queues it behind the region's tick, and for a chunk outside the command's origin region
+        // during a large or teleport-distant //paste the task is delayed past FAWE's load ticket:
+        // the resend then fires against an unloaded chunk and the client is never repainted (the
+        // paste shows only after a relog). Off Folia, keep the upstream hop onto the tick executor.
+        final LevelChunk chunk = levelChunk;
+        Runnable send = () -> {
             try {
-                ChunkPos pos = levelChunk.getPos();
                 ClientboundLevelChunkWithLightPacket packet;
                 if (PaperSupport.isPaper()) {
                     packet = new ClientboundLevelChunkWithLightPacket(
-                        levelChunk,
+                        chunk,
                         nmsWorld.getLightEngine(),
                         null,
                         null
@@ -379,21 +430,60 @@ public final class PaperweightPlatformAdapter extends NMSAdapter {
                 } else {
                     // deprecated on paper - deprecation suppressed
                     packet = new ClientboundLevelChunkWithLightPacket(
-                        levelChunk,
+                        chunk,
                         nmsWorld.getLightEngine(),
                         null,
                         null
                     );
                 }
-                nearbyPlayers(nmsWorld, pos).forEach(p -> p.connection.send(packet));
+                if (DEBUG_SEND) {
+                    LOGGER.warn("[FAWE-Folia] sendChunk {},{}: sending to {} player(s)", chunkX, chunkZ, recipients.size());
+                }
+                //FAWE-Folia - recipients resolved once, above; one packet, plain loop, no per-send lambda
+                for (ServerPlayer recipient : recipients) {
+                    recipient.connection.send(packet);
+                }
             } finally {
                 NMSAdapter.endChunkPacketSend(nmsWorld.getWorld().getName(), pair, lockHolder);
             }
-        });
+        };
+        if (FaweScheduler.isFolia()) {
+            send.run();
+        } else {
+            MinecraftServer.getServer().execute(send);
+        }
+        //FAWE-Folia end
     }
 
-    private static List<ServerPlayer> nearbyPlayers(ServerLevel serverLevel, ChunkPos coordIntPair) {
-        return serverLevel.getChunkSource().chunkMap.getPlayers(coordIntPair, false);
+    private static List<ServerPlayer> nearbyPlayers(ServerLevel serverLevel, int chunkX, int chunkZ) {
+        //FAWE-Folia start - ChunkMap#getPlayers(pos, false) is the per-chunk tracked-player set: exactly
+        // the players who hold this chunk client-side, which is exactly who the repaint is for. When it
+        // is non-empty it is complete - return a snapshot (the caller may iterate it later / off this
+        // thread). It only comes back empty for a chunk whose tracking has not settled yet, e.g. right
+        // after a long /tp into a far //paste; only then fall back to a bounded scan of the server
+        // player list. The previous code did that scan on every chunk of every edit - O(players) per
+        // chunk for no gain once tracking is up - and also sent useless packets to players who do not
+        // have the chunk.
+        List<ServerPlayer> tracked = serverLevel.getChunkSource().chunkMap.getPlayers(new ChunkPos(chunkX, chunkZ), false);
+        if (tracked != null && !tracked.isEmpty()) {
+            return new ArrayList<>(tracked);
+        }
+        int radius = MinecraftServer.getServer().getPlayerList().getViewDistance() + 1;
+        List<ServerPlayer> out = null;
+        for (ServerPlayer player : MinecraftServer.getServer().getPlayerList().getPlayers()) {
+            if (player.level() != serverLevel) {
+                continue;
+            }
+            BlockPos bp = player.blockPosition();
+            if (Math.abs((bp.getX() >> 4) - chunkX) <= radius && Math.abs((bp.getZ() >> 4) - chunkZ) <= radius) {
+                if (out == null) {
+                    out = new ArrayList<>();
+                }
+                out.add(player);
+            }
+        }
+        return out != null ? out : List.of();
+        //FAWE-Folia end
     }
 
     /*

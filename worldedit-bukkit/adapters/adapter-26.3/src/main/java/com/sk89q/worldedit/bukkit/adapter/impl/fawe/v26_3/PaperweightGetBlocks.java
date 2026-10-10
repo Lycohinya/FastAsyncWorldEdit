@@ -10,6 +10,8 @@ import com.fastasyncworldedit.core.extent.processor.heightmap.HeightMapType;
 import com.fastasyncworldedit.core.internal.exception.FaweException;
 import com.fastasyncworldedit.core.math.BitArrayUnstretched;
 import com.fastasyncworldedit.core.math.IntPair;
+import com.github.ssquadteam.fawe.scheduler.FaweScheduler;
+import com.github.ssquadteam.fawe.scheduler.RegionSync;
 import com.fastasyncworldedit.core.nbt.FaweCompoundTag;
 import com.fastasyncworldedit.core.queue.IChunkSet;
 import com.fastasyncworldedit.core.util.MathMan;
@@ -196,9 +198,17 @@ public class PaperweightGetBlocks extends AbstractBukkitGetBlocks<ServerLevel, L
 
     @Override
     public FaweCompoundTag tile(final int x, final int y, final int z) {
-        BlockEntity blockEntity = getChunk().getBlockEntity(new BlockPos((x & 15) + (
-                chunkX << 4), y, (z & 15) + (
-                chunkZ << 4)));
+        BlockPos pos = new BlockPos((x & 15) + (chunkX << 4), y, (z & 15) + (chunkZ << 4));
+        //FAWE-Folia start - LevelChunk#getBlockEntity(BlockPos) reads level.getCurrentWorldData()
+        // (its capturedTileEntities map) before falling back to the committed map. On a regionised
+        // server getCurrentWorldData() is null on any thread that owns no region, and this method is
+        // reached from the queue/relight workers, which never own one. The captured map only holds
+        // entities mid block-place capture - never what this read wants - so go straight to the
+        // committed map, which is what tiles() already does.
+        BlockEntity blockEntity = FaweScheduler.isFolia()
+                ? getChunk().getBlockEntities().get(pos)
+                : getChunk().getBlockEntity(pos);
+        //FAWE-Folia end
         if (blockEntity == null) {
             return null;
         }
@@ -364,7 +374,15 @@ public class PaperweightGetBlocks extends AbstractBukkitGetBlocks<ServerLevel, L
                             beacons = new ArrayList<>();
                         }
                         beacons.add(tile);
-                        PaperweightPlatformAdapter.removeBeacon(tile, nmsChunk);
+                        //FAWE-Folia start - the beacon's own region owns its block entity
+                        RegionSync.dispatch(
+                                nmsWorld.getWorld(),
+                                tile.getBlockPos().getX(),
+                                tile.getBlockPos().getY(),
+                                tile.getBlockPos().getZ(),
+                                () -> PaperweightPlatformAdapter.removeBeacon(tile, nmsChunk)
+                        );
+                        //FAWE-Folia end
                         continue;
                     }
                     nmsChunk.removeBlockEntity(tile.getBlockPos());
@@ -597,18 +615,25 @@ public class PaperweightGetBlocks extends AbstractBukkitGetBlocks<ServerLevel, L
             if (beacons != null && !beacons.isEmpty()) {
                 final List<BlockEntity> finalBeacons = beacons;
 
-                syncTasks.add(() -> {
+                // FAWE-Folia start - this task and the three below touch region-owned world state
+                // (block entities, entities, events). The finalizer chain now drains on the global
+                // region thread, which owns no region, so run each on the region owning this chunk.
+                // RegionSync.dispatch runs the body inline off Folia, so non-regionised behaviour is
+                // exactly as before.
+                syncTasks.add(() -> RegionSync.dispatch(nmsWorld.getWorld(), bx, 0, bz, () -> {
                     for (BlockEntity beacon : finalBeacons) {
                         BeaconBlockEntity.playSound(beacon.getLevel(), beacon.getBlockPos(), SoundEvents.BEACON_DEACTIVATE);
                         new BeaconDeactivatedEvent(CraftBlock.at(beacon.getLevel(), beacon.getBlockPos())).callEvent();
                     }
-                });
+                }));
+                // FAWE-Folia end
             }
 
             Set<UUID> entityRemoves = set.getEntityRemoves();
             if (entityRemoves != null && !entityRemoves.isEmpty()) {
 
-                syncTasks.add(() -> {
+                // FAWE-Folia - run on the region owning this chunk (see note above)
+                syncTasks.add(() -> RegionSync.dispatch(nmsWorld.getWorld(), bx, 0, bz, () -> {
                     Set<UUID> entitiesRemoved = new HashSet<>();
                     final List<Entity> entities = PaperweightPlatformAdapter.getEntities(nmsChunk);
 
@@ -634,13 +659,14 @@ public class PaperweightGetBlocks extends AbstractBukkitGetBlocks<ServerLevel, L
                     // Only save entities that were actually removed to history
                     set.getEntityRemoves().clear();
                     set.getEntityRemoves().addAll(entitiesRemoved);
-                });
+                }));
             }
 
             Collection<FaweCompoundTag> entities = set.entities();
             if (entities != null && !entities.isEmpty()) {
 
-                syncTasks.add(() -> {
+                // FAWE-Folia - run on the region owning this chunk (see note above)
+                syncTasks.add(() -> RegionSync.dispatch(nmsWorld.getWorld(), bx, 0, bz, () -> {
                     Iterator<FaweCompoundTag> iterator = entities.iterator();
                     while (iterator.hasNext()) {
                         final FaweCompoundTag nativeTag = iterator.next();
@@ -708,14 +734,16 @@ public class PaperweightGetBlocks extends AbstractBukkitGetBlocks<ServerLevel, L
                             }
                         }
                     }
-                });
+                }));
             }
 
             // set tiles
             Map<BlockVector3, FaweCompoundTag> tiles = set.tiles();
             if (tiles != null && !tiles.isEmpty()) {
 
-                syncTasks.add(() -> {
+                // FAWE-Folia - run on the region owning this chunk (see note above); Level#getBlockEntity
+                // here dereferences getCurrentWorldData(), which is null on the global region thread
+                syncTasks.add(() -> RegionSync.dispatch(nmsWorld.getWorld(), bx, 0, bz, () -> {
                     for (final Map.Entry<BlockVector3, FaweCompoundTag> entry : tiles.entrySet()) {
                         final FaweCompoundTag nativeTag = entry.getValue();
                         final BlockVector3 blockHash = entry.getKey();
@@ -739,7 +767,7 @@ public class PaperweightGetBlocks extends AbstractBukkitGetBlocks<ServerLevel, L
                             }
                         }
                     }
-                });
+                }));
             }
 
             Runnable callback;
@@ -796,6 +824,13 @@ public class PaperweightGetBlocks extends AbstractBukkitGetBlocks<ServerLevel, L
         }
         this.blocks[layer] = arr;
     }
+
+    //FAWE-Folia start - the chunk's own region owns any server-thread work for this chunk
+    @Override
+    protected org.bukkit.World getBukkitWorld() {
+        return serverLevel.getWorld();
+    }
+    //FAWE-Folia end
 
     @Override
     public void send() {
@@ -918,11 +953,31 @@ public class PaperweightGetBlocks extends AbstractBukkitGetBlocks<ServerLevel, L
                 levelChunk = this.levelChunk;
                 if (levelChunk == null) {
                     try {
-                        this.levelChunk = levelChunk = ensureLoaded(this.serverLevel).get();
-                    } catch (InterruptedException | ExecutionException e) {
+                        //FAWE-Folia start - never wait forever, and never wait at all on a tick thread.
+                        // ensureLoaded ends in World#getChunkAtAsync, whose completion is driven by the
+                        // region tick loop. A brush and every tool action run inline on the region
+                        // thread (PlatformManager keeps tool work there); blocking that thread on the
+                        // load self-deadlocks and Folia's watchdog then kills the region. So: if the
+                        // chunk is not already resident and we are on a tick thread, fail this read
+                        // immediately - the only caller that reaches an unloaded chunk here is the
+                        // relighter reading a neighbour of the edit, and it catches this and skips it.
+                        // A FAWE worker may still wait, but capped, so a far/cold chunk during a large
+                        // //paste cannot hang the worker for minutes.
+                        CompletableFuture<LevelChunk> chunkFuture = ensureLoaded(this.serverLevel);
+                        if (FaweScheduler.isFolia() && !chunkFuture.isDone()
+                                && ca.spottedleaf.moonrise.common.util.TickThread.isTickThread()) {
+                            throw new java.util.concurrent.TimeoutException(
+                                    "chunk " + chunkX + "," + chunkZ + " not resident; refusing to block a region thread");
+                        }
+                        long timeoutSeconds = Long.getLong("fawe.folia.chunkLoadTimeoutSeconds", 15L);
+                        this.levelChunk = levelChunk = timeoutSeconds > 0
+                                ? chunkFuture.get(timeoutSeconds, java.util.concurrent.TimeUnit.SECONDS)
+                                : chunkFuture.get();
+                    } catch (InterruptedException | ExecutionException | java.util.concurrent.TimeoutException e) {
+                        //FAWE-Folia end
                         LOGGER.error("Could not get chunk at {},{}", chunkX, chunkZ, e);
                         throw new FaweException(
-                                TextComponent.of("Could not get chunk at " + chunkX + "," + chunkZ + ": " + e.getMessage()),
+                                TextComponent.of("Could not get chunk at " + chunkX + "," + chunkZ + ": " + e),
                                 FaweException.Type.OTHER,
                                 false
                         );
