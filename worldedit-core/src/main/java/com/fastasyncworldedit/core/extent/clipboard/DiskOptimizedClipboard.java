@@ -249,8 +249,14 @@ public class DiskOptimizedClipboard extends LinearClipboard {
 
     private void loadNBTFromFileFooter(int nbtCount, int entitiesCount, long biomeLength) throws IOException {
         int biomeBlocksLength = headerSize + (getVolume() << 1) + (hasBiomes ? (int) biomeLength : 0);
-        MappedByteBuffer tmp = fileChannel.map(FileChannel.MapMode.READ_ONLY, biomeBlocksLength, braf.length());
+        //FAWE-Folia start - fork fix, not Folia specific: map only the footer (the size argument is a length,
+        // not an end offset) and unmap it when done. The read-only mapping used to stay alive until GC, and
+        // Windows refuses to truncate a file with a mapped section, so after a player rejoined with a restored
+        // clipboard holding block entities or entities, their next //copy failed with "user-mapped section open".
+        MappedByteBuffer tmp = fileChannel.map(FileChannel.MapMode.READ_ONLY, biomeBlocksLength,
+                braf.length() - biomeBlocksLength);
         try (NBTInputStream nbtIS = new NBTInputStream(MainUtil.getCompressedIS(new ByteBufferInputStream(tmp)))) {
+        //FAWE-Folia end
             Iterator<CompoundTag> iter = nbtIS.toIterator();
             while (nbtCount > 0 && iter.hasNext()) { // TileEntities are stored "before" entities
                 LinCompoundTag tag = iter.next().toLinTag();
@@ -287,7 +293,11 @@ public class DiskOptimizedClipboard extends LinearClipboard {
             }
         } catch (Exception e) {
             e.printStackTrace();
+        //FAWE-Folia start - see above
+        } finally {
+            closeDirectBuffer(tmp);
         }
+        //FAWE-Folia end
     }
 
     private int getHeaderSizeOverrideFromVersion(int versionOverride) {

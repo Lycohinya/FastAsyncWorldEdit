@@ -123,7 +123,10 @@ public class BaseEntity implements NbtValued {
 
     //FAWE start
     public BaseEntity(CompoundTag tag) {
-        this(EntityTypes.parse(tag.getString("Id")), tag);
+        //FAWE-Folia start - fork fix, not Folia specific: the disk clipboard stores the entity's own NBT, whose
+        // type key is vanilla's lowercase "id"; reading only "Id" parsed "" and threw, dropping the restored clipboard
+        this(EntityTypes.parse(tag.containsKey("Id") ? tag.getString("Id") : tag.getString("id")), tag);
+        //FAWE-Folia end
     }
 
     /**
