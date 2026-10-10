@@ -46,6 +46,9 @@ public class UpdateNotification {
     private static final Pattern GITHUB_RESPONSE_TAG_NAME_PATTERN = Pattern.compile("\"tag_name\":\"([\\d.]+)\"");
     private static final Pattern JENKINS_RESPONSE_BUILD_PATTERN = Pattern.compile("\"number\":(\\d+)");
 
+    //FAWE-Folia - see doUpdateCheck
+    private static final boolean FORK_BUILD = true;
+
     private static volatile int[] lastRelease;
     private static volatile int lastBuild = -1;
 
@@ -53,6 +56,14 @@ public class UpdateNotification {
      * Check whether a new build with a higher build number than the current build is available.
      */
     public static void doUpdateCheck() {
+        //FAWE-Folia start - this is the lycohinya-fawe fork. Upstream's releases and Jenkins builds do not
+        // carry its Folia changes, so "download the newer version from Modrinth/Hangar" would tell an admin
+        // to replace a working regionised build with one that breaks it; and on a host without outbound
+        // access the check only logs a ConnectException at every start. Skip it; the settings stay in place.
+        if (FORK_BUILD) {
+            return;
+        }
+        //FAWE-Folia end
         if (hasUpdateInfo()) {
             return;
         }
