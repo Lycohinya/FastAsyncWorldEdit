@@ -53,7 +53,7 @@ class BukkitCommandInspector implements CommandInspector {
     public String getShortText(Command command) {
         Optional<org.enginehub.piston.Command> mapping = dispatcher.getCommand(command.getName());
         if (mapping.isPresent()) {
-            return reduceToText(mapping.get().getDescription(), WorldEdit.getInstance().getConfiguration().defaultLocale);
+            return reduceToText(mapping.get().getDescription(), helpLocale());
         } else {
             LOGGER.warn("BukkitCommandInspector doesn't know how about the command '" + command + "'");
             return "Help text not available";
@@ -64,12 +64,25 @@ class BukkitCommandInspector implements CommandInspector {
     public String getFullText(Command command) {
         Optional<org.enginehub.piston.Command> mapping = dispatcher.getCommand(command.getName());
         if (mapping.isPresent()) {
-            return reduceToText(mapping.get().getFullHelp(), WorldEdit.getInstance().getConfiguration().defaultLocale);
+            return reduceToText(mapping.get().getFullHelp(), helpLocale());
         } else {
             LOGGER.warn("BukkitCommandInspector doesn't know how about the command '" + command + "'");
             return "Help text not available";
         }
     }
+
+    //FAWE-Folia start - the server builds help topics for every registered command on its own tick. If
+    // WorldEdit failed to enable (e.g. no adapter for the running version), no platform holds the
+    // CONFIGURATION capability and queryCapability throws - which used to crash the whole server from the
+    // help-topic build. Fall back to the default locale instead.
+    private static java.util.Locale helpLocale() {
+        try {
+            return WorldEdit.getInstance().getConfiguration().defaultLocale;
+        } catch (com.sk89q.worldedit.extension.platform.NoCapablePlatformException e) {
+            return java.util.Locale.getDefault();
+        }
+    }
+    //FAWE-Folia end
 
     @Override
     public boolean testPermission(CommandSender sender, Command command) {
