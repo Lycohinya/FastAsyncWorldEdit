@@ -11,6 +11,8 @@ import com.fastasyncworldedit.core.nbt.FaweCompoundTag;
 import com.fastasyncworldedit.core.queue.IBatchProcessor;
 import com.fastasyncworldedit.core.queue.IChunkGet;
 import com.fastasyncworldedit.core.queue.implementation.packet.ChunkPacket;
+import com.github.ssquadteam.fawe.scheduler.FaweScheduler;
+import com.github.ssquadteam.fawe.scheduler.FoliaBlockCapture;
 import com.github.ssquadteam.fawe.scheduler.RegionSync;
 import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableList;
@@ -544,23 +546,43 @@ public final class PaperweightFaweAdapter extends FaweAdapter<net.minecraft.nbt.
         return CraftItemStack.asCraftMirror(stack);
     }
 
+    //FAWE-Folia start - Folia keeps the capture state per region (RegionizedWorldData) and drops these
+    // ServerLevel fields, so touching them there is a NoSuchFieldError. Generation already runs on the region
+    // owning the target (RegionSync.supply), which is where FoliaBlockCapture must be called from.
     @Override
     protected void preCaptureStates(final ServerLevel serverLevel) {
+        if (FaweScheduler.isFolia()) {
+            FoliaBlockCapture.begin(serverLevel);
+            return;
+        }
         serverLevel.captureTreeGeneration = true;
         serverLevel.captureBlockStates = true;
     }
 
     @Override
     protected List<org.bukkit.block.BlockState> getCapturedBlockStatesCopy(final ServerLevel serverLevel) {
-        return new ArrayList<>(serverLevel.capturedBlockStates.values());
+        return new ArrayList<>(capturedBlockStates(serverLevel));
     }
 
     @Override
     protected void postCaptureBlockStates(final ServerLevel serverLevel) {
+        if (FaweScheduler.isFolia()) {
+            FoliaBlockCapture.end(serverLevel);
+            return;
+        }
         serverLevel.captureBlockStates = false;
         serverLevel.captureTreeGeneration = false;
         serverLevel.capturedBlockStates.clear();
     }
+
+    @SuppressWarnings("unchecked")
+    private static Collection<CraftBlockState> capturedBlockStates(final ServerLevel serverLevel) {
+        if (FaweScheduler.isFolia()) {
+            return ((Map<?, CraftBlockState>) FoliaBlockCapture.captured(serverLevel)).values();
+        }
+        return serverLevel.capturedBlockStates.values();
+    }
+    //FAWE-Folia end
     @Override
     public boolean generateFeature(ConfiguredFeatureType feature, World world, EditSession editSession, BlockVector3 pt) {
         ServerLevel serverLevel = getServerLevel(world);
@@ -585,7 +607,7 @@ public final class PaperweightFaweAdapter extends FaweAdapter<net.minecraft.nbt.
                     return null;
                 }
                 List<CraftBlockState> placedBlocks = new ArrayList<>(populator.getSnapshotBlocks());
-                placedBlocks.addAll(serverLevel.capturedBlockStates.values());
+                placedBlocks.addAll(capturedBlockStates(serverLevel)); //FAWE-Folia - region capture state
                 return placedBlocks;
             } finally {
                 postCaptureBlockStates(serverLevel);
@@ -654,7 +676,7 @@ public final class PaperweightFaweAdapter extends FaweAdapter<net.minecraft.nbt.
                             ), chunkPosx
                     ));
                     List<CraftBlockState> placedBlocks = new ArrayList<>(populator.getSnapshotBlocks());
-                    placedBlocks.addAll(serverLevel.capturedBlockStates.values());
+                    placedBlocks.addAll(capturedBlockStates(serverLevel)); //FAWE-Folia - region capture state
                     return placedBlocks;
                 }
             } finally {
@@ -694,7 +716,7 @@ public final class PaperweightFaweAdapter extends FaweAdapter<net.minecraft.nbt.
                     return null;
                 }
                 List<CraftBlockState> placedBlocks = new ArrayList<>(populator.getSnapshotBlocks());
-                placedBlocks.addAll(serverLevel.capturedBlockStates.values());
+                placedBlocks.addAll(capturedBlockStates(serverLevel)); //FAWE-Folia - region capture state
                 return placedBlocks;
             } finally {
                 postCaptureBlockStates(serverLevel);
